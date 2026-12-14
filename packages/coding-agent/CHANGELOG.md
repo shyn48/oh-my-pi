@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Local Mnemopi embeddings now key the daemon's embed unit by the canonical (symlink-resolved) model-cache directory and send that explicit path on every `init`/`embed`, so omp processes whose cache directories are symlinked aliases of one shared cache (for example private `HOME`s sharing a daemon through `OMP_DAEMON_DIR`) share one embedding worker instead of each loading its own, and the worker never resolves a default cache from the environment of whichever process launched it.
+
 ## [19.6.1] - 2026-12-14
 
 ### Breaking Changes

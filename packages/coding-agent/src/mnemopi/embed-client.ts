@@ -6,6 +6,7 @@
  * shares the unit with every omp process, reaps a wedged child (120 s embed
  * bound), and stops it once idle.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { isFastembedModelCached } from "@oh-my-pi/pi-mnemopi/core/fastembed-model-cache";
 import { $env, getFastembedCacheDir, logger, withTimeout } from "@oh-my-pi/pi-utils";
@@ -32,9 +33,25 @@ type PendingRequest =
 	| { kind: "init"; key: string; resolve: (error: string | undefined) => void }
 	| { kind: "embed"; key: string; resolve: (vectors: number[][] | Error) => void };
 
-/** Unit key of one (model, cache dir): the model id plus a hash of the resolved cache dir. */
+/**
+ * Canonical model-cache directory for the unit key and every request. A symlinked alias (a private
+ * HOME whose `.omp/cache/fastembed` points at a shared cache) and its target must name one unit when
+ * several omp processes share a daemon, and the worker must load exactly this path instead of
+ * resolving a default from the environment of whichever process launched it.
+ */
+export function mnemopiEmbedCacheDir(cacheDir: string | undefined): string {
+	const resolved = path.resolve(cacheDir ?? getFastembedCacheDir());
+	try {
+		return fs.realpathSync(resolved);
+	} catch {
+		// Not created yet: the lexical path is all there is.
+		return resolved;
+	}
+}
+
+/** Unit key of one (model, cache dir): the model id plus a hash of the canonical cache dir. */
 export function mnemopiEmbedUnitKey(model: MnemopiEmbedModelId, cacheDir: string): string {
-	return `embed:${model}:${Bun.hash.crc32(path.resolve(cacheDir)).toString(16).padStart(8, "0")}`;
+	return `embed:${model}:${Bun.hash.crc32(mnemopiEmbedCacheDir(cacheDir)).toString(16).padStart(8, "0")}`;
 }
 
 /** Daemon open spec for the embedding worker serving (model, cacheDir). */
@@ -110,9 +127,10 @@ export class MnemopiEmbedClient {
 		let key: string;
 		let connection: EmbedConnection;
 		try {
-			({ key, connection } = this.#ensureConnection(model, cacheDir));
+			let resolvedCacheDir: string;
+			({ key, connection, cacheDir: resolvedCacheDir } = this.#ensureConnection(model, cacheDir));
 			this.#pending.set(id, { kind: "init", key, resolve });
-			connection.send({ type: "init", id, model, cacheDir });
+			connection.send({ type: "init", id, model, cacheDir: resolvedCacheDir });
 		} catch (error) {
 			this.#pending.delete(id);
 			return error instanceof Error ? error.message : String(error);
@@ -138,7 +156,7 @@ export class MnemopiEmbedClient {
 		texts: string[],
 		batchSize: number | undefined,
 	): Promise<number[][]> {
-		const { key, connection } = this.#ensureConnection(model, cacheDir);
+		const { key, connection, cacheDir: resolvedCacheDir } = this.#ensureConnection(model, cacheDir);
 		const id = String(++this.#nextRequestId);
 		const { promise, resolve } = Promise.withResolvers<number[][] | Error>();
 		this.#pending.set(id, { kind: "embed", key, resolve });
@@ -146,7 +164,7 @@ export class MnemopiEmbedClient {
 			// Carry the (model, cacheDir) on every embed: a worker respawned after
 			// a wedge never saw `init`. Its `ensureLoaded` is idempotent, so
 			// steady-state embeds pay nothing.
-			connection.send({ type: "embed", id, model, cacheDir, texts, batchSize });
+			connection.send({ type: "embed", id, model, cacheDir: resolvedCacheDir, texts, batchSize });
 			const result = await promise;
 			if (result instanceof Error) throw result;
 			return result;
@@ -180,18 +198,18 @@ export class MnemopiEmbedClient {
 	#ensureConnection(
 		model: MnemopiEmbedModelId,
 		cacheDir: string | undefined,
-	): { key: string; connection: EmbedConnection } {
-		const resolvedCacheDir = cacheDir ?? getFastembedCacheDir();
+	): { key: string; connection: EmbedConnection; cacheDir: string } {
+		const resolvedCacheDir = mnemopiEmbedCacheDir(cacheDir);
 		const key = mnemopiEmbedUnitKey(model, resolvedCacheDir);
 		const existing = this.#connections.get(key);
-		if (existing) return { key, connection: existing };
+		if (existing) return { key, connection: existing, cacheDir: resolvedCacheDir };
 		const connection: EmbedConnection = new InferConnection(
 			async () => mnemopiEmbedOpenSpec(model, resolvedCacheDir),
 			message => this.#handleMessage(message),
 			error => this.#handleClosed(key, connection, error),
 		);
 		this.#connections.set(key, connection);
-		return { key, connection };
+		return { key, connection, cacheDir: resolvedCacheDir };
 	}
 
 	#handleMessage(message: MnemopiEmbedWorkerOutbound): void {
