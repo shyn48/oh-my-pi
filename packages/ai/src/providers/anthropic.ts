@@ -2223,6 +2223,8 @@ const streamAnthropicOnce = (
 				let streamedReplayUnsafeContent = false;
 
 				try {
+					// One first-event deadline per attempt: response headers and the first non-ping event share it.
+					const firstEventDeadlineStartedAt = Date.now();
 					let requestTimeout: NodeJS.Timeout | undefined;
 					if (requestTimeoutMs !== undefined) {
 						requestTimeout = setTimeout(
@@ -2308,7 +2310,10 @@ const streamAnthropicOnce = (
 							: undefined;
 					const timedAnthropicStream = iterateWithIdleTimeout(streamResponse.events, {
 						idleTimeoutMs,
-						firstItemTimeoutMs: firstEventTimeoutMs,
+						firstItemTimeoutMs:
+							requestTimeoutMs === undefined
+								? firstEventTimeoutMs
+								: Math.max(1, requestTimeoutMs - (Date.now() - firstEventDeadlineStartedAt)),
 						errorMessage: idleTimeoutAbortError.message,
 						firstItemErrorMessage: firstEventTimeoutAbortError.message,
 						onIdle: () => activeAbortTracker.abortLocally(idleTimeoutAbortError),

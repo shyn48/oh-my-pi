@@ -208,6 +208,13 @@ export function isRequestBodyReadTimeout(status: number | undefined, message: st
 	return status === 408 && RESPONSES_REQUEST_BODY_READ_TIMEOUT_PATTERN.test(message ?? "");
 }
 
+const FIRST_EVENT_TIMEOUT_PATTERN = /stream timed out while waiting for the first event/i;
+
+/** A provider stream that never produced its first event (every provider words its deadline this way). */
+export function isFirstEventTimeoutMessage(message: string | undefined): boolean {
+	return FIRST_EVENT_TIMEOUT_PATTERN.test(message ?? "");
+}
+
 /** Exact pre-output Responses 408 that needs a changed-request recovery path. */
 export function isResponsesRequestBodyReadTimeout(message: {
 	api?: Api;

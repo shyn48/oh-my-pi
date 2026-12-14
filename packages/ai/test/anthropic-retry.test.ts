@@ -8,6 +8,7 @@ import {
 	httpError,
 	anthropicSonnet as model,
 	textEvents,
+	mockRequest,
 	toRequest,
 } from "./helpers/tai10-anthropic";
 
@@ -28,7 +29,9 @@ describe("isProviderRetryableError", () => {
 			"The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
 			true,
 		],
-		["Anthropic stream timed out while waiting for the first event", true],
+		// Turn recovery owns a stream that never produced its first event: it counts them and fails over.
+		["Anthropic stream timed out while waiting for the first event", false],
+		["Anthropic stream stalled while waiting for the next event", true],
 		["Invalid tool schema", false],
 		["Bad request", false],
 		[
@@ -102,5 +105,44 @@ describe("anthropic provider retry reporting", () => {
 		expect(retries).toEqual([
 			expect.objectContaining({ attempt: 1, status: 529, delayMs: waits[0], at: expect.any(Number) }),
 		]);
+	});
+
+	it("does not replay a stream that never produced its first event", async () => {
+		let attempts = 0;
+		vi.spyOn(AnthropicMessages.prototype, "create").mockImplementation(((
+			_params: unknown,
+			options?: { signal?: AbortSignal },
+		) => {
+			attempts++;
+			return mockRequest(undefined, { signal: options?.signal });
+		}) as never);
+		const waits: number[] = [];
+		const result = await streamAnthropic(model, context, {
+			apiKey: "sk-ant-test",
+			streamFirstEventTimeoutMs: 30,
+			providerRetryWait: async delayMs => void waits.push(delayMs),
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toMatch(/timed out while waiting for the first event/);
+		expect(attempts).toBe(1);
+		expect(waits).toEqual([]);
+	});
+
+	it("gives response headers and the first event one shared deadline", async () => {
+		vi.spyOn(AnthropicMessages.prototype, "create").mockImplementation(((
+			_params: unknown,
+			options?: { signal?: AbortSignal },
+		) => mockRequest(undefined, { signal: options?.signal, connectDelayMs: 150 })) as never);
+		const startedAt = Date.now();
+		const result = await streamAnthropic(model, context, {
+			apiKey: "sk-ant-test",
+			streamFirstEventTimeoutMs: 250,
+		}).result();
+		const elapsedMs = Date.now() - startedAt;
+
+		expect(result.errorMessage).toMatch(/timed out while waiting for the first event/);
+		// Headers took 150 ms of the 250 ms deadline; the event wait gets the remaining ~100 ms, not a fresh 250 ms (~400 ms total).
+		expect(elapsedMs).toBeLessThan(350);
 	});
 });
