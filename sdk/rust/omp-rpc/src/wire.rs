@@ -2923,6 +2923,27 @@ impl GoalOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlanOp {
+	#[serde(rename = "get")]
+	Get,
+	#[serde(rename = "enter")]
+	Enter,
+	#[serde(rename = "exit")]
+	Exit,
+}
+
+impl PlanOp {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Get => "get",
+			Self::Enter => "enter",
+			Self::Exit => "exit",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GoalStatus {
 	#[serde(rename = "active")]
 	Active,
@@ -3210,11 +3231,21 @@ impl<'de> Deserialize<'de> for UsageLimitState {
 	}
 }
 
-/// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+/// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FoundryBridge {
 	pub protocol: i64,
 	pub approvals: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub plan: Option<String>,
+}
+
+/// Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanResult {
+	pub enabled: bool,
+	#[serde(rename = "planFilePath", deserialize_with = "Deserialize::deserialize")]
+	pub plan_file_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4722,6 +4753,13 @@ pub struct BtwRecordEvent {
 	pub inject: Option<String>,
 }
 
+/// Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundryPlanStateEvent {
+	pub version: i64,
+	pub enabled: bool,
+}
+
 /// Output of a builtin slash command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandOutputEvent {
@@ -5444,6 +5482,8 @@ pub enum RpcNotification {
 	SessionInfoUpdate(SessionInfoUpdateEvent),
 	/// A builtin slash command changed the model configuration.
 	ConfigUpdate(ConfigUpdateEvent),
+	/// Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan.
+	FoundryPlanState(FoundryPlanStateEvent),
 	/// An event could not fit within the transport limits and was dropped.
 	RpcFrameError(RpcFrameErrorEvent),
 	/// A session event, discriminated by `type`; `set_event_filter` selects which are sent.
@@ -5477,6 +5517,7 @@ impl RpcNotification {
 			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
 			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
 			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
+			Some("foundry_plan_state") => |value| serde_json::from_value(value).map(Self::FoundryPlanState),
 			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
 			Some("agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "manual_compaction_start" | "manual_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "advisor_catchup_start" | "advisor_catchup_end" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcAgentEvent),
 			_ => |value| Ok(Self::Unknown(value)),
@@ -5509,6 +5550,7 @@ impl Serialize for RpcNotification {
 			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
 			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
 			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
+			Self::FoundryPlanState(member) => serialize_tagged(member, &[("type", "foundry_plan_state")], serializer),
 			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
 			Self::RpcAgentEvent(member) => member.serialize(serializer),
 			Self::Unknown(value) => value.serialize(serializer),
@@ -5541,7 +5583,7 @@ impl RpcServerFrame {
 		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
 			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
 			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
-			Some("ready" | "prompt_result" | "session_settled" | "extension_error" | "extension_ui_request" | "available_commands_update" | "subagent_lifecycle" | "subagent_progress" | "subagent_event" | "live_phase" | "live_levels" | "live_transcript" | "live_end" | "dictation_state" | "dictation_transcript" | "dictation_end" | "btw_delta" | "btw_record" | "command_output" | "session_info_update" | "config_update" | "rpc_frame_error" | "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "manual_compaction_start" | "manual_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "advisor_catchup_start" | "advisor_catchup_end" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcNotification),
+			Some("ready" | "prompt_result" | "session_settled" | "extension_error" | "extension_ui_request" | "available_commands_update" | "subagent_lifecycle" | "subagent_progress" | "subagent_event" | "live_phase" | "live_levels" | "live_transcript" | "live_end" | "dictation_state" | "dictation_transcript" | "dictation_end" | "btw_delta" | "btw_record" | "command_output" | "session_info_update" | "config_update" | "foundry_plan_state" | "rpc_frame_error" | "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "manual_compaction_start" | "manual_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "advisor_catchup_start" | "advisor_catchup_end" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcNotification),
 			_ => |value| Ok(Self::Unknown(value)),
 		};
 		decode(value)
@@ -5675,6 +5717,11 @@ pub struct GoalParams {
 	pub objective: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub token_budget: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanParams {
+	pub op: PlanOp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6905,6 +6952,22 @@ impl Command for GoalCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Read, enter or leave plan mode (Foundry: the interactive `/plan` command has no other RPC route). The agent submits a plan with `propose`; the human's approval arrives as an `ask` or `select` UI request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanCommand {
+	pub op: PlanOp,
+}
+
+impl Command for PlanCommand {
+	const NAME: &'static str = "plan";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = PlanResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<PlanResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

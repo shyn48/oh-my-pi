@@ -102,6 +102,7 @@ import { claimRpcInput, readRpcInputFrames } from "./rpc-input";
 import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
 import { RpcBtwController } from "./rpc-btw";
 import { RpcGoalController } from "./rpc-goal";
+import { RpcPlanController } from "./rpc-plan";
 import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
 import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
@@ -2090,6 +2091,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		rpcUiContext.askDialogEnabled = command.enabled === true;
 		return success(command.id, "set_ask_dialog", { enabled: rpcUiContext.askDialogEnabled });
 	};
+	// Foundry: plan mode over RPC (stock OMP has /plan only in the TUI). Its approval dialog goes through the same pending-request table.
+	const planController = new RpcPlanController(session, {
+		ask: questions => requestRpcAskDialog(pendingExtensionRequests, output, questions),
+		select: (title, options) => requestRpcSelect(pendingExtensionRequests, output, title, options),
+		askEnabled: () => rpcUiContext.askDialogEnabled,
+		stateChanged: enabled => output({ type: "foundry_plan_state", version: 1, enabled }),
+	});
 	const onPromptError = (id: string | undefined, command: string) => (promptError: Error) =>
 		output(error(id, command, promptError.message));
 
@@ -2145,6 +2153,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					const releaseTail = settleWatcher.hold();
 					void goalController.settled().then(releaseTail, releaseTail);
 					if (result && !result.cancelled) {
+						await planController.sessionChanged();
 						// As for the host's new/switch commands: a detached run never yields, so
 						// close the prompts it was answering. Branch and navigation leave a live
 						// run streaming to its normal yield.
@@ -2181,6 +2190,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	});
 	await goalController.reconcile();
 	await goalController.settled();
+	await planController.reconcile();
 
 	// Discriminates a store failure from any other dispose rejection below.
 	let persistenceFailure: Error | undefined;
@@ -2599,6 +2609,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					await goalController.settled();
 				}
 				if (!result.data.cancelled) {
+					await planController.sessionChanged();
 					inputGate.commitSessionChange(command);
 					// `branch` leaves a live run streaming to its normal yield; new/switch detach it.
 					if (command.type !== "branch" && command.type !== "fork") promptResults.abortOpen();
@@ -2696,6 +2707,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					await goalController.settled();
 				}
 				if (!result.cancelled) {
+					await planController.sessionChanged();
 					inputGate.commitSessionChange(command);
 					// Opening the session that is already open switches nothing and leaves a live run
 					// going. Any real open (switch or new) changes the file, even when an aliased path
@@ -2759,7 +2771,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
 					// Foundry's supervisor refuses to drive a runtime without this marker (see integrations/omp-runtime-foundry).
-					foundryBridge: { protocol: 1, approvals: "select-meta-v1" },
+					foundryBridge: { protocol: 1, approvals: "select-meta-v1", plan: "rpc-v1" },
 				};
 				return success(id, "get_state", state);
 			}
@@ -2792,6 +2804,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return success(id, "goal", await goalController.handle(command));
 				} catch (goalError) {
 					return error(id, "goal", goalError instanceof Error ? goalError.message : String(goalError));
+				}
+			}
+
+			case "plan": {
+				try {
+					return success(id, "plan", await planController.handle(command));
+				} catch (planError) {
+					return error(id, "plan", planError instanceof Error ? planError.message : String(planError));
 				}
 			}
 

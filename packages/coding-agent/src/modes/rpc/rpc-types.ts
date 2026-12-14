@@ -36,6 +36,7 @@ import type { LivePhase } from "../view-model/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
+import type { RpcPlanOp, RpcPlanResult } from "./rpc-plan";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 
 // ============================================================================
@@ -85,6 +86,7 @@ export type RpcCommand =
 			objective?: string;
 			token_budget?: number;
 	  }
+	| { id?: string; type: "plan"; op: RpcPlanOp }
 	| { id?: string; type: "set_ask_dialog"; enabled: boolean }
 	| { id?: string; type: "get_available_commands" }
 	| { id?: string; type: "get_entries"; since?: string }
@@ -253,7 +255,7 @@ export interface RpcSessionState {
 	/** Current goal-mode state; `null` when the session has no goal. */
 	goal: GoalModeState | null;
 	/** Foundry bridge marker: this build carries the Foundry approval patch (signal + `meta` on tool-approval selects). */
-	foundryBridge?: { protocol: number; approvals: string };
+	foundryBridge?: { protocol: number; approvals: string; plan?: string };
 }
 
 export interface RpcAvailableSlashCommand {
@@ -513,6 +515,7 @@ export type RpcResponse =
 	  }
 	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
 	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
+	| { id?: string; type: "response"; command: "plan"; success: true; data: RpcPlanResult }
 	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
 	| {
 			id?: string;

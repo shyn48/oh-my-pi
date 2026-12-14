@@ -21,6 +21,7 @@ export const stateDefs = {
 	),
 	TodoStatus: "'pending' | 'in_progress' | 'completed' | 'abandoned'",
 	GoalOp: "'get' | 'create' | 'resume' | 'pause' | 'drop'",
+	PlanOp: "'get' | 'enter' | 'exit'",
 	GoalStatus: "'active' | 'paused' | 'budget-limited' | 'complete' | 'dropped'",
 	SlashCommandSource: "'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'",
 	SubagentSubscriptionLevel: doc(
@@ -102,8 +103,12 @@ export const stateDefs = {
 		"Provider-neutral state of an account past its usage limit, discriminated by `stage`.",
 	),
 	FoundryBridge: doc(
-		{ protocol: "number.integer", approvals: "string" },
-		"Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.",
+		{ protocol: "number.integer", approvals: "string", "plan?": "string" },
+		"Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision.",
+	),
+	PlanResult: doc(
+		{ enabled: "boolean", planFilePath: "string | null" },
+		"Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off).",
 	),
 	SessionState: {
 		"model?": "ModelInfo",

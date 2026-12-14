@@ -103,6 +103,11 @@ _GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "create", "resume", "
 _decode_goal_op = cast("Decoder[GoalOp]", literal(_GOAL_OP_VALUES))
 
 
+PlanOp: TypeAlias = Literal["get", "enter", "exit"]
+_PLAN_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "enter", "exit"})
+_decode_plan_op = cast("Decoder[PlanOp]", literal(_PLAN_OP_VALUES))
+
+
 GoalStatus: TypeAlias = Literal["active", "paused", "budget-limited", "complete", "dropped"]
 _GOAL_STATUS_VALUES: Final[frozenset[str]] = frozenset({"active", "paused", "budget-limited", "complete", "dropped"})
 _decode_goal_status = cast("Decoder[GoalStatus]", literal(_GOAL_STATUS_VALUES))
@@ -666,9 +671,17 @@ class UsageLimitWrapUp:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class FoundryBridge:
-    """Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call."""
+    """Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision."""
     protocol: int
     approvals: str
+    plan: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class PlanResult:
+    """Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off)."""
+    enabled: bool
+    plan_file_path: str | None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1603,6 +1616,14 @@ class BtwRecordEvent:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class FoundryPlanStateEvent:
+    """Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan."""
+    type: Literal["foundry_plan_state"] = "foundry_plan_state"
+    version: int
+    enabled: bool
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class CommandOutputEvent:
     """Output of a builtin slash command."""
     type: Literal["command_output"] = "command_output"
@@ -1915,7 +1936,7 @@ RpcAgentEvent: TypeAlias = AgentStartEvent | AgentEndEvent | TurnStartEvent | Tu
 """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
 
 
-RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent | UnknownNotification
+RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | FoundryPlanStateEvent | RpcFrameErrorEvent | RpcAgentEvent | UnknownNotification
 """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
 
 
@@ -2237,6 +2258,15 @@ def parse_foundry_bridge(value: object, path: str = "FoundryBridge") -> FoundryB
     return FoundryBridge(
         protocol=required(payload, "protocol", decode_int, path),
         approvals=required(payload, "approvals", decode_str, path),
+        plan=optional(payload, "plan", decode_str, path),
+    )
+
+
+def parse_plan_result(value: object, path: str = "PlanResult") -> PlanResult:
+    payload = expect_object(value, path)
+    return PlanResult(
+        enabled=required(payload, "enabled", decode_bool, path),
+        plan_file_path=required(payload, "planFilePath", nullable(decode_str), path),
     )
 
 
@@ -3243,6 +3273,15 @@ def parse_btw_record_event(value: object, path: str = "BtwRecordEvent") -> BtwRe
     )
 
 
+def parse_foundry_plan_state_event(value: object, path: str = "FoundryPlanStateEvent") -> FoundryPlanStateEvent:
+    payload = expect_object(value, path)
+    required(payload, "type", cast('Decoder[Literal["foundry_plan_state"]]', literal(frozenset({"foundry_plan_state"}))), path)
+    return FoundryPlanStateEvent(
+        version=required(payload, "version", decode_int, path),
+        enabled=required(payload, "enabled", decode_bool, path),
+    )
+
+
 def parse_command_output_event(value: object, path: str = "CommandOutputEvent") -> CommandOutputEvent:
     payload = expect_object(value, path)
     required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
@@ -3651,6 +3690,7 @@ _RPC_NOTIFICATION_CASES: Final[dict[str, Decoder[RpcNotification]]] = {
         "command_output": parse_command_output_event,
         "session_info_update": parse_session_info_update_event,
         "config_update": parse_config_update_event,
+        "foundry_plan_state": parse_foundry_plan_state_event,
         "rpc_frame_error": parse_rpc_frame_error_event,
         "agent_start": parse_rpc_agent_event,
         "agent_end": parse_rpc_agent_event,
@@ -3803,6 +3843,12 @@ class WireClient:
         if token_budget is not None:
             params["token_budget"] = token_budget
         return parse_goal_result(self._command("goal", params), "goal")
+
+    def plan(self, op: PlanOp) -> PlanResult:
+        """Read, enter or leave plan mode (Foundry: the interactive `/plan` command has no other RPC route). The agent submits a plan with `propose`; the human's approval arrives as an `ask` or `select` UI request."""
+        params: dict[str, object] = {}
+        params["op"] = op
+        return parse_plan_result(self._command("plan", params), "plan")
 
     def set_ask_dialog(self, enabled: bool) -> bool:
         """Opt in to `ask` UI requests; returns the applied setting."""
@@ -4265,6 +4311,10 @@ class WireClient:
         """Subscribe to `config_update`: A builtin slash command changed the model configuration."""
         return self._listen("config_update", listener)
 
+    def on_foundry_plan_state(self, listener: Callable[[FoundryPlanStateEvent], None]) -> Callable[[], None]:
+        """Subscribe to `foundry_plan_state`: Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan."""
+        return self._listen("foundry_plan_state", listener)
+
     def on_rpc_frame_error(self, listener: Callable[[RpcFrameErrorEvent], None]) -> Callable[[], None]:
         """Subscribe to `rpc_frame_error`: An event could not fit within the transport limits and was dropped."""
         return self._listen("rpc_frame_error", listener)
@@ -4495,6 +4545,7 @@ __all__ = [
     "FileMentionMessage",
     "FormUiRequest",
     "FoundryBridge",
+    "FoundryPlanStateEvent",
     "GetSessionLeaseResult",
     "Goal",
     "GoalModeState",
@@ -4546,6 +4597,8 @@ __all__ = [
     "OpenSessionResult",
     "OpenUrlUiRequest",
     "ParentIrc",
+    "PlanOp",
+    "PlanResult",
     "PromoteQueuedMessageResult",
     "PromptAck",
     "PromptError",
@@ -4701,6 +4754,7 @@ __all__ = [
     "parse_file_mention_message",
     "parse_form_ui_request",
     "parse_foundry_bridge",
+    "parse_foundry_plan_state_event",
     "parse_get_session_lease_result",
     "parse_goal",
     "parse_goal_mode_state",
@@ -4745,6 +4799,7 @@ __all__ = [
     "parse_open_session_result",
     "parse_open_url_ui_request",
     "parse_parent_irc",
+    "parse_plan_result",
     "parse_promote_queued_message_result",
     "parse_prompt_ack",
     "parse_prompt_error",

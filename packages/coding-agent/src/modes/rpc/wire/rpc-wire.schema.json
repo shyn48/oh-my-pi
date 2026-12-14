@@ -208,6 +208,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "plan",
+				"doc": "Read, enter or leave plan mode (Foundry: the interactive `/plan` command has no other RPC route). The agent submits a plan with `propose`; the human's approval arrives as an `ask` or `select` UI request.",
+				"params": "PlanParams",
+				"result": "PlanResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "set_ask_dialog",
 				"doc": "Opt in to `ask` UI requests; returns the applied setting.",
 				"params": "SetAskDialogParams",
@@ -2413,6 +2424,14 @@
 			],
 			"type": "string"
 		},
+		"PlanOp": {
+			"enum": [
+				"get",
+				"enter",
+				"exit"
+			],
+			"type": "string"
+		},
 		"GoalStatus": {
 			"enum": [
 				"active",
@@ -2734,13 +2753,39 @@
 				},
 				"approvals": {
 					"type": "string"
+				},
+				"plan": {
+					"type": "string"
 				}
 			},
 			"required": [
 				"protocol",
 				"approvals"
 			],
-			"description": "Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call."
+			"description": "Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision."
+		},
+		"PlanResult": {
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"planFilePath": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"enabled",
+				"planFilePath"
+			],
+			"description": "Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off)."
 		},
 		"SessionState": {
 			"type": "object",
@@ -5472,6 +5517,26 @@
 			],
 			"description": "Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins."
 		},
+		"FoundryPlanStateEvent": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "foundry_plan_state"
+				},
+				"version": {
+					"type": "integer"
+				},
+				"enabled": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"type",
+				"version",
+				"enabled"
+			],
+			"description": "Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan."
+		},
 		"CommandOutputEvent": {
 			"type": "object",
 			"properties": {
@@ -6623,6 +6688,9 @@
 					"$ref": "#/$defs/ConfigUpdateEvent"
 				},
 				{
+					"$ref": "#/$defs/FoundryPlanStateEvent"
+				},
+				{
 					"$ref": "#/$defs/RpcFrameErrorEvent"
 				},
 				{
@@ -6862,6 +6930,17 @@
 				},
 				"token_budget": {
 					"type": "integer"
+				}
+			},
+			"required": [
+				"op"
+			]
+		},
+		"PlanParams": {
+			"type": "object",
+			"properties": {
+				"op": {
+					"$ref": "#/$defs/PlanOp"
 				}
 			},
 			"required": [

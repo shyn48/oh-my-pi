@@ -138,6 +138,10 @@ export const frameDefs = {
 		},
 		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
 	),
+	FoundryPlanStateEvent: doc(
+		{ type: "'foundry_plan_state'", version: "number.integer", enabled: "boolean" },
+		"Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan.",
+	),
 	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
 	SessionInfoUpdateEvent: doc(
 		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
