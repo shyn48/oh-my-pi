@@ -32,8 +32,8 @@ const CHAIN_SETTINGS = {
 	"retry.modelFallback": true,
 	"retry.fallbackChains": { default: [FALLBACK] },
 };
-/** History that sits far above a tiny window, so local occupancy is high. */
-const HIGH_OCCUPANCY = { window: 2_000, seed: "x".repeat(40_000) };
+/** History that fills a tiny window (local occupancy above 90%) without exceeding it: the request-fit gate refuses to send a request over the window, and these tests need the request to go out and be rejected. */
+const HIGH_OCCUPANCY = { window: 2_000, seed: "x".repeat(6_800) };
 const NO_RECOVERY = { "compaction.enabled": false, "contextPromotion.enabled": false };
 
 type ExtraSettings = Parameters<typeof Settings.isolated>[0];

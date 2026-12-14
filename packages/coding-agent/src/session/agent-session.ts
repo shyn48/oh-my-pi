@@ -3134,6 +3134,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (context?.willContinue) this.#steerAnthropicWrapUp();
 			await this.#advisors.onPrimaryTurnEnd(messages, context?.willContinue, signal);
 			await this.#maintenance.maintainContextMidRun(messages, signal, context);
+			await this.#maintenance.ensureMidRunContextFits(messages, signal, context);
 		});
 		this.yieldQueue = new YieldQueue({
 			// A transition swaps the transcript under the agent, and a scheduled

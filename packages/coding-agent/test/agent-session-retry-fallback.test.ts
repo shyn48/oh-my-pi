@@ -3467,9 +3467,20 @@ describe("AgentSession retry fallback", () => {
 				content: [{ type: "text", text: BIG_TEXT }],
 				timestamp: Date.now(),
 			});
-			await turn(promotion.session);
-			expect(promotion.requested).toContain(disableModelFallback ? MINI : GPT4O);
-			expect(promotion.requested).not.toContain(disableModelFallback ? GPT4O : MINI);
+			const refusal = await turn(promotion.session).then(
+				() => undefined,
+				error => error as Error,
+			);
+			if (disableModelFallback) {
+				// Promotion is gated, so the primary's small window stays; the request-fit gate refuses to send
+				// the oversized request to it instead of letting the provider reject it.
+				expect(refusal?.message).toContain("Stopped before the next model request");
+				expect(promotion.requested).toEqual([]);
+			} else {
+				expect(refusal).toBeUndefined();
+				expect(promotion.requested).toContain(GPT4O);
+				expect(promotion.requested).not.toContain(MINI);
+			}
 
 			depleteUsageOf(h, "claude-sonnet-4-5");
 			const usage = h.fallback({ chains: [MINI], settings: RESERVE_AUTO, session: { disableModelFallback } });

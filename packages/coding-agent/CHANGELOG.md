@@ -7,6 +7,7 @@
 - Local Mnemopi embeddings now key the daemon's embed unit by the canonical (symlink-resolved) model-cache directory and send that explicit path on every `init`/`embed`, so omp processes whose cache directories are symlinked aliases of one shared cache (for example private `HOME`s sharing a daemon through `OMP_DAEMON_DIR`) share one embedding worker instead of each loading its own, and the worker never resolves a default cache from the environment of whichever process launched it.
 ### Changed
 
+- A request whose local token estimate exceeds the model window is no longer sent, before a prompt or between tool-loop turns. OMP first runs its own dead-end rescue (eliding heavy tool output to recoverable artifacts); if the request still does not fit, or `compaction.enabled` / `compaction.midTurnEnabled` forbid rewriting history, the run stops with an explicit `Stopped before the next model request` error instead of waiting for the provider to reject it. Nothing is checked when the model window is unknown.
 - Turn recovery retries a first-event timeout once on the same model, then after two consecutive ones walks `retry.fallbackChains` whatever `retry.fallbackOn` says (`retry.modelFallback: false` opts out; each model is tried once per retry saga). The switch is recorded in the transcript only, never sent to a model.
 
 ## [19.6.1] - 2026-12-14

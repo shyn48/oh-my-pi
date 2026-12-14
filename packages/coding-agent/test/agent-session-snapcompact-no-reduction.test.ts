@@ -84,12 +84,12 @@ describe("AgentSession snapcompact no-reduction guard", () => {
 		expect(snapcompact.compact).toHaveBeenCalledTimes(1);
 		expect(compactions(session)).toHaveLength(0);
 
-		// Automatic: a large pending prompt triggers pre-prompt compaction, which rejects the same result.
+		// Automatic: a large pending prompt (under the window: the request-fit gate refuses one over it) triggers pre-prompt compaction, which rejects the same result.
 		const errors: (string | undefined)[] = [];
 		session.subscribe(event => {
 			if (event.type === "auto_compaction_end" && event.action === "snapcompact") errors.push(event.errorMessage);
 		});
-		await session.prompt("pending ".repeat(190_000));
+		await session.prompt("pending ".repeat(90_000));
 		expect(errors.some(error => error?.includes("would not reduce context"))).toBe(true);
 		expect(compactions(session)).toHaveLength(0);
 	});

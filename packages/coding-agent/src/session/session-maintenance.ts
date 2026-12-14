@@ -357,6 +357,28 @@ function branchUsageAnchor(
 	};
 }
 
+/**
+ * Terminal error for a request that cannot fit the model window: thrown instead of sending it. `outcome` says what
+ * was actually tried: the rescue ran and was not enough, the owner's compaction settings kept OMP from rewriting
+ * history, or the turn could not be persisted first (so history was not rewritten either).
+ */
+function requestTooLargeMessage(
+	fit: { tokens: number; contextWindow: number },
+	outcome: "rescued" | "maintenance-off" | "not-persisted",
+): string {
+	const n = (value: number) => value.toLocaleString("en-US");
+	const tried = {
+		rescued: "even after compaction and eliding large tool output. ",
+		"maintenance-off": "and automatic context maintenance is off for this run, so nothing was compacted. ",
+		"not-persisted": "and the turn could not be safely persisted for compaction, so nothing was compacted. ",
+	}[outcome];
+	return (
+		`Stopped before the next model request: it would carry ~${n(fit.tokens)} tokens against a ${n(fit.contextWindow)}-token window ` +
+		tried +
+		"Use smaller tool output (read in ranges, filter bash output), shorten the prompt, or switch to a larger-context model."
+	);
+}
+
 /** A terminal payload rejection may be byte-sized history or irreducible media, not necessarily token overflow. */
 function payloadRejectionNotice(storedTokens: number, contextWindow: number): string {
 	const remedies =
@@ -3709,6 +3731,14 @@ export class SessionMaintenance {
 		messages: AgentMessage[],
 		options?: { followupQuery?: string; isUserTurn?: boolean },
 	): Promise<void> {
+		await this.#runPrePromptMaintenance(messages, options);
+		await this.#ensurePromptFits(messages);
+	}
+
+	async #runPrePromptMaintenance(
+		messages: AgentMessage[],
+		options?: { followupQuery?: string; isUserTurn?: boolean },
+	): Promise<void> {
 		const model = this.#model;
 		const cold = options?.isUserTurn ? this.#takeColdCompactionState(model) : undefined;
 		if (!model) return;
@@ -4074,6 +4104,85 @@ export class SessionMaintenance {
 			messagesAfter: activeMessages.length,
 		});
 	}
+
+	/**
+	 * Hard gate before the tool loop's next provider request, measured on the live
+	 * `activeMessages` the loop will send. `maintainContextMidRun` can leave a turn
+	 * that still does not fit the model window: a batch of parallel tool results
+	 * is one turn, `findCutPoint` never cuts inside it, and its dead-end path only
+	 * warns before the loop sends the request anyway. When the request is over the
+	 * model window this runs the dead-end rescue (elide heavy
+	 * tool output to recoverable artifacts) and, if it still does not fit, throws an
+	 * explicit error instead of sending a request the provider can only reject.
+	 * `compaction.enabled` / `compaction.midTurnEnabled: false` stop OMP from
+	 * rewriting history here, but never allow an over-window request: the run fails.
+	 */
+	async ensureMidRunContextFits(
+		activeMessages: AgentMessage[],
+		signal: AbortSignal | undefined,
+		context: AgentTurnEndContext | undefined,
+	): Promise<void> {
+		if (signal?.aborted || this.#host.isDisposed() || !context?.willContinue) return;
+		let fit = this.#requestFit(activeMessages);
+		if (!fit || fit.fits) return;
+		const compactionSettings = this.#compactionSettings;
+		const mayRewrite = compactionSettings.enabled && compactionSettings.midTurnEnabled !== false;
+		let attempted = false;
+		if (mayRewrite && (await this.#host.persistTurnMessagesForMidRunCompaction(context))) {
+			attempted = true;
+			if (signal?.aborted || this.#host.isDisposed()) return;
+			await this.#rescueCompactionDeadEnd(signal ?? new AbortController().signal, {
+				skipElide: false,
+				hasProgress: () => this.#requestFit(this.#host.messages())?.fits ?? true,
+			});
+			this.#replaceActiveMessages(activeMessages);
+			if (signal?.aborted) return;
+			fit = this.#requestFit(activeMessages);
+			if (!fit || fit.fits) return;
+		}
+		throw new Error(
+			requestTooLargeMessage(fit, attempted ? "rescued" : mayRewrite ? "not-persisted" : "maintenance-off"),
+		);
+	}
+
+	/**
+	 * Hard gate after pre-prompt maintenance: the request about to go out (stored
+	 * history plus the pending prompt messages) must fit the model window. Same
+	 * contract as {@link ensureMidRunContextFits}: rescue when `compaction.enabled`,
+	 * otherwise (or when the rescue cannot help) throw instead of sending.
+	 */
+	async #ensurePromptFits(pending: AgentMessage[]): Promise<void> {
+		let fit = this.#requestFit(this.#host.messages(), pending);
+		if (!fit || fit.fits) return;
+		const mayRewrite = this.#compactionSettings.enabled;
+		if (mayRewrite) {
+			await this.#rescueCompactionDeadEnd(new AbortController().signal, {
+				skipElide: false,
+				hasProgress: () => this.#requestFit(this.#host.messages(), pending)?.fits ?? true,
+			});
+			fit = this.#requestFit(this.#host.messages(), pending);
+			if (!fit || fit.fits) return;
+		}
+		throw new Error(requestTooLargeMessage(fit, mayRewrite ? "rescued" : "maintenance-off"));
+	}
+
+	/**
+	 * Local estimate of the request `messages` (+ `pending`) would make against the model window itself (not the
+	 * reserve-adjusted budget, which sits below compaction thresholds); undefined when the window is unknown. A
+	 * snapcompact archive counts as the active model reads it, as the compaction decision does: its stored form can
+	 * be larger than what is sent to a smaller-window reader.
+	 */
+	#requestFit(
+		messages: AgentMessage[],
+		pending: AgentMessage[] = [],
+	): { tokens: number; contextWindow: number; fits: boolean } | undefined {
+		const contextWindow = this.#model?.contextWindow ?? 0;
+		if (contextWindow <= 0) return undefined;
+		const tokens =
+			this.#estimateStoredContextTokens(pending, this.#tokenizer, messages) + (this.#unswappedArchiveTokens() ?? 0);
+		return { tokens, contextWindow, fits: tokens <= contextWindow };
+	}
+
 	/**
 	 * Check if context maintenance or promotion is needed and run it.
 	 * Called after agent_end and before prompt submission.
