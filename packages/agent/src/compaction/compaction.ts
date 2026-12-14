@@ -949,6 +949,17 @@ function clampConversationToBudget(text: string, budgetTokens: number, tokens: n
 	return `${text.slice(0, keep)}\n\n[... ${text.length - keep} more characters truncated]`;
 }
 
+/**
+ * Clamp the serialized conversation of a single-shot summary call (turn prefix, short summary) to what one
+ * call can carry. `generateSummary` windows and clamps; these two callers sent the whole text, so a split
+ * turn holding one oversized message produced a summarizer request past the model window.
+ */
+function fitSummaryConversation(text: string, model: Model, maxTokens: number): string {
+	const budgetTokens = summaryInputBudgetTokens(model, maxTokens);
+	const budget = new Tokenizer(model).checkTokenBudget(text, budgetTokens);
+	return budget.fits ? text : clampConversationToBudget(text, budgetTokens, budget.tokens);
+}
+
 export async function generateSummary(
 	currentMessages: AgentMessage[],
 	model: Model,
@@ -1342,10 +1353,14 @@ async function generateShortSummary(
 ): Promise<string | undefined> {
 	const maxTokens = Math.min(512, Math.floor(0.2 * reserveTokens));
 	const llmMessages = (options?.convertToLlm ?? defaultConvertToLlm)(recentMessages);
-	const conversationText = serializeConversationForSummary(
-		llmMessages,
-		preferredDialect(model.id),
-		resolveCatalogPolicy(model).classifierCotExtraction === true,
+	const conversationText = fitSummaryConversation(
+		serializeConversationForSummary(
+			llmMessages,
+			preferredDialect(model.id),
+			resolveCatalogPolicy(model).classifierCotExtraction === true,
+		),
+		model,
+		maxTokens,
 	);
 
 	let promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
@@ -2659,10 +2674,14 @@ async function generateTurnPrefixSummary(
 	const maxTokens = Math.min(Math.floor(0.5 * reserveTokens), MAX_SUMMARY_TOKENS); // Smaller budget for turn prefix
 
 	const llmMessages = (options?.convertToLlm ?? defaultConvertToLlm)(messages);
-	const conversationText = serializeConversationForSummary(
-		llmMessages,
-		preferredDialect(model.id),
-		resolveCatalogPolicy(model).classifierCotExtraction === true,
+	const conversationText = fitSummaryConversation(
+		serializeConversationForSummary(
+			llmMessages,
+			preferredDialect(model.id),
+			resolveCatalogPolicy(model).classifierCotExtraction === true,
+		),
+		model,
+		maxTokens,
 	);
 	const promptText = `<conversation>\n${conversationText}\n</conversation>\n\n${formatAdditionalContext(options?.extraContext)}${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
 	const response = await completeSummaryPrompt(

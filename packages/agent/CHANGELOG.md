@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The turn-prefix and short-summary compaction calls clamp their input to the summarizer budget like the main summary does, so one oversized message in a split turn no longer produces a request past the model window.
+
 ## [19.6.1] - 2026-12-14
 
 ### Fixed

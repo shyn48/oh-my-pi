@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import {
 	canReplayRemoteCompactionFrom,
+	compact,
 	DEFAULT_COMPACTION_SETTINGS,
 	findReadableCompactionIndex,
 	generateSummary,
@@ -12,7 +13,7 @@ import { Tokenizer } from "@oh-my-pi/pi-agent-core/tokenizer";
 import type { Context, Model } from "@oh-my-pi/pi-ai";
 import * as ai from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { sonnet, spyComplete, textReply } from "./helpers/tagent2";
+import { makePreparation, SPLIT_TURN, sonnet, spyComplete, textReply, userMessage } from "./helpers/tagent2";
 
 const model = (contextWindow: number): Model => ({ ...sonnet(), contextWindow });
 
@@ -221,4 +222,44 @@ test("canReplayRemoteCompactionFrom", () => {
 	const completions: Model = { ...openai, api: "openai-completions", remoteCompaction: { api: "openai-responses" } };
 	expect(canReplayRemoteCompactionFrom(completions, claude)).toBe(false);
 	expect(canReplayRemoteCompactionFrom(completions, completions)).toBe(false);
+});
+
+describe("single-shot summary input budget", () => {
+	// ~300 KB serialized, several times a 32k window: one oversized paste inside a split turn or the recent tail.
+	const huge = userMessage(`BEGIN${" work".repeat(60_000)}END`);
+
+	/** Runs a local compaction and returns every summarizer prompt with its local token count. */
+	async function summarizerPrompts(overrides: Parameters<typeof makePreparation>[0], window: number) {
+		const prompts: string[] = [];
+		await compact(makePreparation(overrides), model(window), "k", undefined, undefined, {
+			oneshotRetry: false,
+			completeImpl: async (_model, context) => {
+				prompts.push(promptOf(context));
+				return textReply("summary");
+			},
+		});
+		const tokenizer = new Tokenizer(model(window));
+		return prompts.map(prompt => ({ prompt, tokens: tokenizer.countTokens(prompt, "strict") }));
+	}
+
+	test("clamps an oversized turn prefix to the model window", async () => {
+		const prompts = await summarizerPrompts({ ...SPLIT_TURN, turnPrefixMessages: [huge] }, 32_000);
+		expect(prompts.some(({ prompt }) => prompt.includes("more characters truncated"))).toBe(true);
+		for (const { tokens } of prompts) expect(tokens).toBeLessThan(32_000);
+	});
+
+	test("clamps an oversized recent tail sent for the short summary", async () => {
+		const prompts = await summarizerPrompts({ recentMessages: [huge] }, 32_000);
+		expect(prompts.some(({ prompt }) => prompt.includes("more characters truncated"))).toBe(true);
+		for (const { tokens } of prompts) expect(tokens).toBeLessThan(32_000);
+	});
+
+	test("sends a turn prefix that fits unchanged", async () => {
+		const prompts = await summarizerPrompts(
+			{ ...SPLIT_TURN, turnPrefixMessages: [userMessage("small prefix")] },
+			32_000,
+		);
+		expect(prompts.some(({ prompt }) => prompt.includes("small prefix"))).toBe(true);
+		expect(prompts.some(({ prompt }) => prompt.includes("more characters truncated"))).toBe(false);
+	});
 });
