@@ -7,9 +7,12 @@
  * `load`/`chat` for tiny, `init`/`embed` for embeddings); the unit rewrites
  * request ids per tunnel, routes replies back, counts in-flight work for
  * {@link ModuleUnit.busy}, and fails a tunnel's requests when the child dies.
- * The tiny workers serialize their own work; the embed worker runs requests
- * concurrently, and an `embed` exceeding {@link INFER_EMBED_TIMEOUT_MS} gets
- * its (wedged) child SIGKILLed and lazily respawned on the next request.
+ * The tiny workers serialize their own work. An embed unit runs one `embed` at
+ * a time and takes the next from its clients in turn, so one client's large
+ * rebuild cannot hold the worker for everyone else; an `embed` exceeding
+ * {@link INFER_EMBED_TIMEOUT_MS} of its own execution (time spent waiting in
+ * the queue does not count) gets its (wedged) child SIGKILLed and lazily
+ * respawned on the next request.
  *
  * Children are always SIGKILLed, never asked to exit: `onnxruntime-node`'s
  * NAPI finalizer must never run (issues #1606, #3031).
@@ -142,6 +145,13 @@ class InferUnit implements ModuleUnit {
 	 */
 	#orphanedReapers = new Map<string, NodeJS.Timeout>();
 	#tunnels = new Set<TunnelState>();
+	/**
+	 * `embed` requests waiting for the worker, per client tunnel. Map order is the
+	 * turn order: a tunnel that was served moves to the back.
+	 */
+	#embedQueues = new Map<TunnelState, { request: WireMessage; clientId: string }[]>();
+	/** Child-side id of the one `embed` the worker is running. */
+	#embedRunning: string | undefined;
 	#nextId = 0;
 	#stopped = false;
 	#finish: (result: { exitCode?: number; reason?: string }) => void;
@@ -162,7 +172,7 @@ class InferUnit implements ModuleUnit {
 	}
 
 	busy(): boolean {
-		return this.#inFlight.size > 0;
+		return this.#inFlight.size > 0 || this.#embedQueues.size > 0;
 	}
 
 	attach(tunnel: ModuleTunnel): void {
@@ -179,11 +189,13 @@ class InferUnit implements ModuleUnit {
 					logger.debug("infer: malformed tunnel request", { unit: this.#unitId });
 					return;
 				}
-				this.#forward(state, request, request.id);
+				if (this.#params.worker === "embed" && request.type === "embed") this.#enqueueEmbed(state, request);
+				else this.#forward(state, request, request.id);
 			}),
 			() => {
 				state.open = false;
 				this.#tunnels.delete(state);
+				this.#embedQueues.delete(state);
 				// Nobody reads these answers, and a request the child never answers must
 				// not keep the unit busy forever; late replies find no entry and are dropped.
 				// An embed's reaper keeps running: the child may be wedged on it.
@@ -204,6 +216,10 @@ class InferUnit implements ModuleUnit {
 		child?.kill("SIGKILL");
 		this.#clearOrphanedReapers();
 		this.#failAll(`${this.label} stopped: ${reason}`);
+		for (const [tunnel, queue] of this.#embedQueues) {
+			for (const queued of queue) this.#reply(tunnel, { type: "error", id: queued.clientId, error: `${this.label} stopped: ${reason}` });
+		}
+		this.#embedQueues.clear();
 		if (child) await child.exited.catch(() => undefined);
 		this.#end({ reason });
 	}
@@ -223,10 +239,32 @@ class InferUnit implements ModuleUnit {
 		return child;
 	}
 
-	#forward(tunnel: TunnelState, request: WireMessage, clientId: string): void {
+	#enqueueEmbed(tunnel: TunnelState, request: WireMessage): void {
+		const queue = this.#embedQueues.get(tunnel);
+		const entry = { request, clientId: request.id as string };
+		if (queue) queue.push(entry);
+		else this.#embedQueues.set(tunnel, [entry]);
+		this.#pumpEmbed();
+	}
+
+	/** Start the next waiting `embed` when the worker is free: the first tunnel in turn order, which then goes to the back. */
+	#pumpEmbed(): void {
+		if (this.#embedRunning !== undefined || this.#stopped) return;
+		for (const [tunnel, queue] of this.#embedQueues) {
+			const next = queue.shift();
+			this.#embedQueues.delete(tunnel);
+			if (queue.length > 0) this.#embedQueues.set(tunnel, queue);
+			if (!next || !tunnel.open) continue;
+			this.#embedRunning = this.#forward(tunnel, next.request, next.clientId);
+			if (this.#embedRunning !== undefined) return;
+		}
+	}
+
+	/** Send `request` to the child; returns the child-side id, or undefined when it was answered with an error instead. */
+	#forward(tunnel: TunnelState, request: WireMessage, clientId: string): string | undefined {
 		if (this.#stopped) {
 			this.#reply(tunnel, { type: "error", id: clientId, error: `${this.label} stopped` });
-			return;
+			return undefined;
 		}
 		let child = this.#child;
 		if (!child) {
@@ -238,7 +276,7 @@ class InferUnit implements ModuleUnit {
 					id: clientId,
 					error: `${this.label} failed to start: ${error instanceof Error ? error.message : String(error)}`,
 				});
-				return;
+				return undefined;
 			}
 		}
 		const id = String(++this.#nextId);
@@ -250,6 +288,14 @@ class InferUnit implements ModuleUnit {
 		}
 		this.#inFlight.set(id, entry);
 		child.write(`${JSON.stringify({ ...request, id })}\n`);
+		return id;
+	}
+
+	/** The running `embed` ended (answered, failed or orphaned): hand the worker to the next client in turn. */
+	#embedEnded(id: string): void {
+		if (this.#embedRunning !== id) return;
+		this.#embedRunning = undefined;
+		queueMicrotask(() => this.#pumpEmbed());
 	}
 
 	#onChildLine(child: ManagedChild, line: string): void {
@@ -271,12 +317,14 @@ class InferUnit implements ModuleUnit {
 			if (reaper && TERMINAL_REPLIES[message.type] === true) {
 				clearTimeout(reaper);
 				this.#orphanedReapers.delete(message.id);
+				this.#embedEnded(message.id);
 			}
 			return;
 		}
 		if (TERMINAL_REPLIES[message.type] === true) {
 			this.#inFlight.delete(message.id);
 			clearTimeout(entry.timer);
+			this.#embedEnded(message.id);
 		}
 		this.#reply(entry.tunnel, { ...message, id: entry.id });
 	}
@@ -316,6 +364,11 @@ class InferUnit implements ModuleUnit {
 	#failAll(error: string): void {
 		const entries = [...this.#inFlight.values()];
 		this.#inFlight.clear();
+		// The running embed died with its child; waiting ones run on the next (respawned) child.
+		if (this.#embedRunning !== undefined) {
+			this.#embedRunning = undefined;
+			queueMicrotask(() => this.#pumpEmbed());
+		}
 		for (const entry of entries) {
 			clearTimeout(entry.timer);
 			this.#reply(entry.tunnel, { type: "error", id: entry.id, error });
