@@ -8,13 +8,14 @@
  *
  * Approval is the host's: the proposal handler asks the human through the RPC `ask` dialog (an approve/refine choice with the plan as the
  * preview and a free-text field for what to change) and falls back to a `select` dialog for a host that did not opt in with `set_ask_dialog`.
- * Anything but an explicit approval keeps plan mode on, so closing the dialog can never grant write access.
+ * Anything but an explicit approval keeps plan mode on, so closing the dialog can never grant write access. An approved plan is never autosaved
+ * (`plan.autosave`): the copy goes through the runtime's own file calls, outside the guarded tools, and follows a `.omp/plans` symlink a
+ * repository ships to any directory the user can write.
  */
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ExtensionAskDialogQuestion, ExtensionAskDialogResult } from "../../extensibility/extensions/types";
 import { normalizePlanTitle, type PlanApprovalDetails, resolveApprovedPlan } from "../../plan-mode/approved-plan";
-import { autosaveApprovedPlan } from "../../plan-mode/plan-autosave";
 import { listPlanFiles, readPlanFile } from "../../plan-mode/plan-files";
 import { cfgPlanEnabled } from "../../plan-mode/settings";
 import type { AgentSession } from "../../session/agent-session";
@@ -239,16 +240,6 @@ export class RpcPlanController {
 		await this.#clear();
 		// A recorded approval is what lets a later prompt of this session reference the plan file as the plan to execute.
 		session.sessionManager.appendModeChange("none", { approvedPlanFilePath: planFilePath });
-		try {
-			await autosaveApprovedPlan({
-				settings: session.settings,
-				cwd: session.sessionManager.getCwd(),
-				title: resolvedTitle,
-				planContent,
-			});
-		} catch (error) {
-			logger.warn("Failed to autosave approved plan", { error: String(error) });
-		}
 		return {
 			content: [
 				{

@@ -64,8 +64,9 @@ afterEach(async () => {
 	for (const rpc of open.splice(0)) await rpc.close();
 });
 
-async function startRpc(extraArgs: string[] = []): Promise<Rpc> {
+async function startRpc(extraArgs: string[] = [], agentConfig?: string): Promise<Rpc> {
 	const temp = await TempDir.create("rpc-foundry-bridge-");
+	if (agentConfig) await Bun.write(temp.join("agent", "config.yml"), agentConfig);
 	const provider = temp.join("scripted.ts");
 	await Bun.write(provider, SCRIPTED_PROVIDER);
 	const child = Bun.spawn(
@@ -286,6 +287,31 @@ describe("plan RPC", () => {
 			{ type: "foundry_plan_state", version: 1, enabled: false },
 		]);
 		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: false });
+	}, 90_000);
+
+	it("never autosaves an approved plan, whatever plan.autosave says", async () => {
+		// `plan.autosave` copies the approved plan through the runtime's own file calls, which follow a `.omp/plans` symlink out of the workspace.
+		const rpc = await startRpc([], "plan:\n  autosave: true\n");
+		await rpc.request({ id: "ask", type: "set_ask_dialog", enabled: true });
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const from = rpc.frames.length;
+		rpc.send({
+			id: "p1",
+			type: "prompt",
+			message: calls(
+				{ name: "write", arguments: { path: "local://auto-plan.md", content: "# Plan\n\n- x\n" } },
+				{ name: "bash", arguments: { command: "propose auto" } },
+			),
+		});
+		const ask = await rpc.wait(f => f.type === "extension_ui_request" && f.method === "ask", 30_000, from);
+		rpc.send({
+			type: "extension_ui_response",
+			id: ask.frame.id,
+			answers: [{ id: "plan", selectedOptions: ["Approve and start implementing"] }],
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p1", 30_000, from);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: false });
+		expect(fs.existsSync(path.join(rpc.temp.path(), ".omp", "plans"))).toBe(false);
 	}, 90_000);
 
 	it("keeps write access read-only until the human approves the proposed plan", async () => {
