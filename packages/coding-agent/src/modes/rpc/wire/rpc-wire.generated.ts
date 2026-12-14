@@ -507,6 +507,12 @@ export interface UsageLimitWrapUp {
 /** Provider-neutral state of an account past its usage limit, discriminated by `stage`. */
 export type UsageLimitState = UsageLimitLowPriority | UsageLimitWrapUp;
 
+/** Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call. */
+export interface FoundryBridge {
+	protocol: number;
+	approvals: string;
+}
+
 export interface SessionState {
 	sessionId: string;
 	model?: ModelInfo;
@@ -550,6 +556,7 @@ export interface SessionState {
 	contextUsage?: ContextUsage;
 	/** Current goal mode; null when the session has no goal. */
 	goal?: GoalModeState | null;
+	foundryBridge?: FoundryBridge;
 }
 
 export interface PublishedShellJob {
@@ -1434,6 +1441,8 @@ export interface SelectUiRequest {
 	markableCount?: number;
 	/** The select asks for a permission (such as a tool approval), not an answer. Omitted otherwise. */
 	approval?: boolean;
+	/** Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`. */
+	meta?: Record<string, unknown>;
 	timeout?: number;
 }
 

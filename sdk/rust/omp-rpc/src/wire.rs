@@ -3210,6 +3210,13 @@ impl<'de> Deserialize<'de> for UsageLimitState {
 	}
 }
 
+/// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundryBridge {
+	pub protocol: i64,
+	pub approvals: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
 	#[serde(rename = "sessionId")]
@@ -3285,6 +3292,8 @@ pub struct SessionState {
 	/// Current goal mode; null when the session has no goal.
 	#[serde(default = "default_session_state_goal")]
 	pub goal: Option<GoalModeState>,
+	#[serde(rename = "foundryBridge", default, skip_serializing_if = "Option::is_none")]
+	pub foundry_bridge: Option<FoundryBridge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4847,6 +4856,9 @@ pub struct SelectUiRequest {
 	/// The select asks for a permission (such as a tool approval), not an answer. Omitted otherwise.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub approval: Option<bool>,
+	/// Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub meta: Option<Map<String, Value>>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub timeout: Option<i64>,
 }

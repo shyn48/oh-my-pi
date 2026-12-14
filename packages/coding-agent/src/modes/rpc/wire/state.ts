@@ -101,6 +101,10 @@ export const stateDefs = {
 		"UsageLimitLowPriority | UsageLimitWrapUp",
 		"Provider-neutral state of an account past its usage limit, discriminated by `stage`.",
 	),
+	FoundryBridge: doc(
+		{ protocol: "number.integer", approvals: "string" },
+		"Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.",
+	),
 	SessionState: {
 		"model?": "ModelInfo",
 		"thinkingLevel?": "ThinkingLevel",
@@ -157,6 +161,7 @@ export const stateDefs = {
 		dumpTools: absentAs("ToolDescriptor[]", []),
 		"contextUsage?": "ContextUsage",
 		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
+		"foundryBridge?": "FoundryBridge",
 	},
 
 	PublishedShellJob: {

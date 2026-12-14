@@ -2726,6 +2726,22 @@
 			],
 			"description": "Provider-neutral state of an account past its usage limit, discriminated by `stage`."
 		},
+		"FoundryBridge": {
+			"type": "object",
+			"properties": {
+				"protocol": {
+					"type": "integer"
+				},
+				"approvals": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"protocol",
+				"approvals"
+			],
+			"description": "Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call."
+		},
 		"SessionState": {
 			"type": "object",
 			"properties": {
@@ -2886,6 +2902,9 @@
 					],
 					"description": "Current goal mode; null when the session has no goal.",
 					"default": null
+				},
+				"foundryBridge": {
+					"$ref": "#/$defs/FoundryBridge"
 				}
 			},
 			"required": [
@@ -5646,6 +5665,12 @@
 				"approval": {
 					"type": "boolean",
 					"description": "The select asks for a permission (such as a tool approval), not an answer. Omitted otherwise."
+				},
+				"meta": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`."
 				},
 				"timeout": {
 					"type": "integer"

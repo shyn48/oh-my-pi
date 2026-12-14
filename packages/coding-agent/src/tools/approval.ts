@@ -956,15 +956,16 @@ export async function buildApprovalPrompt(
 
 /**
  * Show `prompt` to the user: the host's approval dialog when it has one, else a select with the full
- * prompt (RPC, ACP, extension hosts). `signal` closes the prompt. Anything but an explicit approval
- * the prompt offers is `deny`.
+ * prompt (RPC, ACP, extension hosts). `signal` closes the prompt; `meta` rides along on the dialog
+ * for hosts that bind it to its call. Anything but an explicit approval the prompt offers is `deny`.
  */
 export async function presentApproval(
 	ui: Pick<ExtensionUIContext, "select" | "approve">,
 	prompt: ExtensionApprovalPrompt,
 	signal?: AbortSignal,
+	meta?: Record<string, unknown>,
 ): Promise<ExtensionApprovalAnswer> {
-	const dialogOptions = signal ? { signal } : undefined;
+	const dialogOptions = signal || meta ? { ...(signal ? { signal } : {}), ...(meta ? { meta } : {}) } : undefined;
 	if (ui.approve) return acceptedApprovalAnswer(prompt, await ui.approve(prompt, dialogOptions)) ?? "deny";
 	return approvalAnswerForChoice(
 		prompt,
@@ -1169,7 +1170,7 @@ export class ApprovalBroker {
 			if (!ui) return finish({ answer: "deny", by: "local" });
 			options.onDialog?.();
 			// After an extension's answer or an abort the dialog closes and returns too; that settles nothing.
-			finish({ answer: await presentApproval(ui, prompt, dialog.signal), by: "local" });
+			finish({ answer: await presentApproval(ui, prompt, dialog.signal, approvalDialogMeta(subject)), by: "local" });
 		})().catch(error => finish(toError(error)));
 		const outcome = await promise;
 		if (signal?.aborted) throw new AbortError(signal);
@@ -1190,6 +1191,16 @@ export class ApprovalBroker {
 	list(): ToolApprovalRequestedEvent[] {
 		return Array.from(this.#open.values(), open => openEvent(open.subject, open.prompt, true, open.signal));
 	}
+}
+
+/** Foundry: what a host needs to bind an approval dialog to its call (RPC `select` frames carry it as `meta`). */
+function approvalDialogMeta(subject: ApprovalRequestSubject): Record<string, unknown> {
+	return {
+		kind: "tool_approval",
+		toolCallId: subject.toolCallId,
+		toolName: subject.toolName,
+		approvalMode: subject.approvalMode,
+	};
 }
 
 function openEvent(

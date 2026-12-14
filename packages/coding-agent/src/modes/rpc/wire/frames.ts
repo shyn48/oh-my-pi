@@ -187,6 +187,10 @@ export const frameDefs = {
 			"boolean",
 			"The select asks for a permission (such as a tool approval), not an answer. Omitted otherwise.",
 		),
+		"meta?": doc(
+			JSON_OBJECT,
+			"Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`.",
+		),
 		"timeout?": "number.integer",
 	},
 	ConfirmUiRequest: {

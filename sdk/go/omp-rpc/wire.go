@@ -2589,6 +2589,28 @@ func (v *UsageLimitState) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+type FoundryBridge struct {
+	Protocol  int64  `json:"protocol"`
+	Approvals string `json:"approvals"`
+}
+
+func (v *FoundryBridge) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "FoundryBridge", v.decodeFrom)
+}
+
+func (v *FoundryBridge) decodeFrom(raw map[string]json.RawMessage) error {
+	var out FoundryBridge
+	d := fieldDecoder{raw: raw, owner: "FoundryBridge"}
+	d.required("protocol", &out.Protocol)
+	d.required("approvals", &out.Approvals)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionState struct {
 	SessionID     string         `json:"sessionId"`
 	Model         *ModelInfo     `json:"model,omitempty"`
@@ -2631,7 +2653,8 @@ type SessionState struct {
 	DumpTools    []ToolDescriptor `json:"dumpTools"`
 	ContextUsage *ContextUsage    `json:"contextUsage,omitempty"`
 	// Current goal mode; null when the session has no goal.
-	Goal *GoalModeState `json:"goal"`
+	Goal          *GoalModeState `json:"goal"`
+	FoundryBridge *FoundryBridge `json:"foundryBridge,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -2673,6 +2696,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.defaulted("dumpTools", &out.DumpTools, `[]`)
 	d.optional("contextUsage", &out.ContextUsage)
 	d.defaulted("goal", &out.Goal, `null`)
+	d.optional("foundryBridge", &out.FoundryBridge)
 	if d.err != nil {
 		return d.err
 	}
@@ -6077,8 +6101,10 @@ type SelectUiRequest struct {
 	// Leading options that get a marker; trailing ones are actions. Defaults to all options when `selectionMarker` is set.
 	MarkableCount *int64 `json:"markableCount,omitempty"`
 	// The select asks for a permission (such as a tool approval), not an answer. Omitted otherwise.
-	Approval *bool  `json:"approval,omitempty"`
-	Timeout  *int64 `json:"timeout,omitempty"`
+	Approval *bool `json:"approval,omitempty"`
+	// Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`.
+	Meta    map[string]json.RawMessage `json:"meta,omitempty"`
+	Timeout *int64                     `json:"timeout,omitempty"`
 }
 
 func (v *SelectUiRequest) UnmarshalJSON(data []byte) error {
@@ -6099,6 +6125,7 @@ func (v *SelectUiRequest) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("checkedIndices", &out.CheckedIndices)
 	d.optional("markableCount", &out.MarkableCount)
 	d.optional("approval", &out.Approval)
+	d.optional("meta", &out.Meta)
 	d.optional("timeout", &out.Timeout)
 	if d.err != nil {
 		return d.err

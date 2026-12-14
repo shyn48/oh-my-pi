@@ -296,6 +296,8 @@ export interface ExtensionUIDialogOptions {
 	 * answer, so hosts can render it as one. Forwarded on RPC `select` requests as `approval: true`.
 	 */
 	approval?: boolean;
+	/** Foundry: opaque metadata a host may attach to the dialog request (RPC `select` frames carry it as `meta`). */
+	meta?: Record<string, unknown>;
 }
 
 /** Raw terminal input listener for extensions. */
