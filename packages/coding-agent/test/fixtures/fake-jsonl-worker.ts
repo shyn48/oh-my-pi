@@ -8,6 +8,7 @@
  * - `env { name }` -> `text { value }` with the variable as this process sees it (null when unset)
  * - `pid` -> `text { pid }`
  * - `hang` -> one `progress`, never a terminal reply
+ * - `embed { delayMs? }` -> `vectors` after `delayMs`, carrying the most `embed`s this worker ever ran at once
  *
  * Exits when stdin closes.
  */
@@ -19,6 +20,9 @@ interface Request {
 	count?: number;
 	name?: string;
 }
+
+let embedsRunning = 0;
+let embedsMax = 0;
 
 function send(message: Record<string, unknown>): void {
 	process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -45,6 +49,14 @@ function handle(request: Request): void {
 			return;
 		case "hang":
 			send({ type: "progress", id, step: 0 });
+			return;
+		case "embed":
+			embedsRunning++;
+			embedsMax = Math.max(embedsMax, embedsRunning);
+			setTimeout(() => {
+				embedsRunning--;
+				send({ type: "vectors", id, vectors: [[0]], concurrent: embedsMax });
+			}, request.delayMs ?? 0);
 			return;
 		default:
 			send({ type: "error", id, error: `unknown request ${request.type}` });

@@ -180,6 +180,22 @@ describe("daemon infer module", () => {
 		await waitFor(async () => !(await isListed(client, unitId)), "tiny unit to leave the board");
 	});
 
+	it("runs one embed at a time and serves clients in turn, so a large batch cannot hold the worker for another client", async () => {
+		const { attach } = await openInfer("embed:fair", workerParams("embed"));
+		const big = await attach();
+		const small = await attach();
+		// One client queues a large rebuild, then another asks for a single embedding.
+		for (let i = 1; i <= 6; i++) big.send({ type: "embed", id: `big-${i}`, delayMs: 80 });
+		await Bun.sleep(30); // the batch reaches the unit first; its first request is running
+		small.send({ type: "embed", id: "small", delayMs: 80 });
+		const order: string[] = [];
+		const done = (tunnel: InferTunnel, id: string) => tunnel.final(id).then(reply => order.push(id) && reply);
+		const replies = await Promise.all([...[1, 2, 3, 4, 5, 6].map(i => done(big, `big-${i}`)), done(small, "small")]);
+		// The worker never ran two at once, and the small request did not wait behind the whole batch.
+		expect(Math.max(...replies.map(reply => Number((reply as { concurrent?: number }).concurrent)))).toBe(1);
+		expect(order.indexOf("small")).toBeLessThan(order.indexOf("big-3"));
+	});
+
 	it("fails in-flight requests when an embed worker dies and respawns it on the next request", async () => {
 		const { client, unitId, attach } = await openInfer("embed:crash", workerParams("embed"));
 		const tunnel = await attach();
