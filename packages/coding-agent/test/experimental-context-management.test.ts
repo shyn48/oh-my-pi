@@ -341,7 +341,7 @@ describe("experimental context management", () => {
 			],
 		});
 		vi.spyOn(modelRegistry, "getAvailable").mockReturnValue([mock.model]);
-		const fixedPrompt = "fixed context ".repeat(100_000);
+		const fixedPrompt = "fixed context ".repeat(40_000);
 		const { session, agent, manager } = setup({
 			model: mock.model,
 			streamFn: mock.stream,
