@@ -5,6 +5,7 @@ import {
 	CODEX_HTTP_BODY_READ_ERROR_PATTERN,
 	Flag,
 	is,
+	isFirstEventTimeoutMessage,
 	isPromptPolicyRefusal,
 	isRetryableStreamEnvelopeError,
 	isTransientStreamDropError,
@@ -55,6 +56,8 @@ function isTransientTransportMessage(message: string): boolean {
 export function isProviderRetryableError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
 	if (isUsageLimit(error) || isPromptPolicyRefusal(error.message)) return false;
+	// Owned by turn recovery, which counts them and fails over; a provider-local replay only hides the dead route.
+	if (isFirstEventTimeoutMessage(error.message)) return false;
 	if (
 		"errorId" in error &&
 		typeof error.errorId === "number" &&
