@@ -290,6 +290,9 @@
 - When an Anthropic API key runs out of credit, requests can switch to another key or a configured usage-limit fallback instead of stopping on HTTP 400 ([#22952](https://github.com/can1357/oh-my-pi/issues/22952)).
 - Reduced Claude prompt-cache invalidations in conversations with more than 20 images by keeping previously downscaled images at a consistent size.
 - Reduced prompt-cache invalidations on models that require a thinking block on every turn, such as DeepSeek through an Anthropic-compatible endpoint, by preserving the placeholder for turns without reasoning.
+### Changed
+
+- A stream that produced no first event is no longer replayed by the provider retry loop, so turn recovery can count the timeouts and fail over; Anthropic response headers and the first event now share one first-event deadline per attempt. A Codex base URL that already ends in `/responses` is used as is.
 
 ## [19.6.1] - 2026-12-14
 
