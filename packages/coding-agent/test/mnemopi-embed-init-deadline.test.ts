@@ -8,6 +8,9 @@ import { afterEach, expect, it, spyOn } from "bun:test";
 import * as daemonClientModule from "../src/daemon/client";
 import { MnemopiEmbedClient } from "../src/mnemopi/embed-client";
 
+// These tests spy on this process's own daemon; a shared embedding dir inherited from the caller would bypass it.
+delete process.env.MNEMOPI_EMBED_DAEMON_DIR;
+
 const stalls: Array<{ mockRestore(): void }> = [];
 
 afterEach(() => {

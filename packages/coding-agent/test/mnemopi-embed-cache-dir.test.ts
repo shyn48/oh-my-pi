@@ -13,6 +13,9 @@ import * as daemonClientModule from "../src/daemon/client";
 import type { DaemonClient } from "../src/daemon/protocol";
 import { MnemopiEmbedClient, mnemopiEmbedCacheDir, mnemopiEmbedUnitKey } from "../src/mnemopi/embed-client";
 
+// These tests spy on this process's own daemon; a shared embedding dir inherited from the caller would bypass it.
+delete process.env.MNEMOPI_EMBED_DAEMON_DIR;
+
 let root: string;
 let real: string;
 const restores: Array<{ mockRestore(): void }> = [];

@@ -150,6 +150,8 @@ interface ConnectOptions {
 	awaitRestart: boolean;
 	/** Dial even without a token to distinguish an absent daemon from one that cannot authenticate us. */
 	strictProbe?: boolean;
+	/** Runtime dir of a daemon other than this process's own (`OMP_DAEMON_DIR`); always a local endpoint, never `OMP_DAEMON_TCP`. */
+	dir?: string;
 }
 
 interface Link {
@@ -165,12 +167,12 @@ interface LinkHandlers {
 }
 
 /** The daemon token, or undefined when none was created yet. Empty means "being written by the daemon". */
-async function readToken(): Promise<string | undefined> {
+async function readToken(dir?: string): Promise<string | undefined> {
 	try {
 		// node:fs, not Bun.file().text(): on Windows a Bun.file read that
 		// rejects with ENOENT holds no event-loop ref, so the loop can drain
 		// mid-await.
-		return (await fs.readFile(daemonTokenPath(), "utf8")).trim();
+		return (await fs.readFile(daemonTokenPath(dir), "utf8")).trim();
 	} catch (error) {
 		if (isEnoent(error)) return undefined;
 		throw error;
@@ -183,11 +185,11 @@ async function readToken(): Promise<string | undefined> {
  * daemon (`server.ts`) creates it with `wx` and may leave it empty briefly,
  * which is retried here.
  */
-async function readOrCreateToken(): Promise<string> {
-	const tokenPath = daemonTokenPath();
+async function readOrCreateToken(dir?: string): Promise<string> {
+	const tokenPath = daemonTokenPath(dir);
 	await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
 	for (let attempt = 0; attempt < 100; attempt++) {
-		const existing = await readToken();
+		const existing = await readToken(dir);
 		if (existing) return existing;
 		if (existing === undefined) {
 			const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
@@ -209,8 +211,9 @@ async function readOrCreateToken(): Promise<string> {
 	throw new Error(`Timed out initializing the daemon token at ${tokenPath}`);
 }
 
-function dial(): Promise<IpcConnection> {
+function dial(dir?: string): Promise<IpcConnection> {
 	const options = { framing: "lines", timeoutMs: DIAL_TIMEOUT_MS } as const;
+	if (dir !== undefined) return IpcConnection.connect(daemonEndpoint(dir), options);
 	const tcp = daemonTcpAddress();
 	return tcp
 		? IpcConnection.connectTcp(tcp.host, tcp.port, options)
@@ -235,14 +238,20 @@ function dial(): Promise<IpcConnection> {
  *
  * Returns the daemon's pid.
  */
-function spawnDaemon(): number {
+function spawnDaemon(dir?: string): number {
 	const spawn = resolveWorkerSpawnCmd(DAEMON_WORKER_ARG);
 	const [application, ...args] = spawn.cmd;
+	const env = filterChildShellEnv(Bun.env, getDotenvProjectDir());
+	if (dir !== undefined) {
+		// A daemon at another dir serves that dir, never this process's own endpoint.
+		env[DAEMON_DIR_ENV] = dir;
+		delete env[DAEMON_TCP_ENV];
+	}
 	return spawnBreakaway({
 		application,
 		args,
-		env: filterChildShellEnv(Bun.env, getDotenvProjectDir()),
-		cwd: spawn.cwd ?? daemonDir(),
+		env,
+		cwd: spawn.cwd ?? dir ?? daemonDir(),
 	});
 }
 
@@ -260,10 +269,10 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, o
 	return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", abort));
 }
 
-function unreachableError(lastError: Error | undefined, startingPid: number | undefined): Error {
+function unreachableError(lastError: Error | undefined, startingPid: number | undefined, dir?: string): Error {
 	return new Error(
-		`The omp daemon did not answer at ${daemonAddress()} within ${START_TIMEOUT_MS / 1000}s: ` +
-			`${lastError?.message ?? "endpoint unavailable"}. Runtime dir: ${daemonDir()}. ` +
+		`The omp daemon did not answer at ${daemonAddress(dir)} within ${START_TIMEOUT_MS / 1000}s: ` +
+			`${lastError?.message ?? "endpoint unavailable"}. Runtime dir: ${dir ?? daemonDir()}. ` +
 			(startingPid === undefined
 				? ""
 				: `Process ${startingPid} was launched but has not started; no other is launched until it exits. `) +
@@ -571,8 +580,8 @@ class DaemonConnection implements DaemonClient {
 		if (this.#closed) throw new Error("Daemon client is closed");
 		// The control connection proves (or brings up) a daemon of the right build.
 		await untilAborted(this.#ensureConnected(), signal, "attach");
-		const token = await untilAborted(readOrCreateToken(), signal, "attach");
-		const dialing = dial();
+		const token = await untilAborted(readOrCreateToken(this.#options.dir), signal, "attach");
+		const dialing = dial(this.#options.dir);
 		let conn: IpcConnection;
 		try {
 			conn = await untilAborted(dialing, signal, "attach");
@@ -728,10 +737,10 @@ class DaemonConnection implements DaemonClient {
 		let token: string;
 		if (this.#options.spawn) {
 			// Read per attempt: a deleted runtime dir needs a fresh token before any daemon can start.
-			token = await readOrCreateToken();
+			token = await readOrCreateToken(this.#options.dir);
 		} else {
 			// Never create anything for a daemon that may not exist.
-			const existing = await readToken();
+			const existing = await readToken(this.#options.dir);
 			if (!existing && !this.#options.strictProbe) throw new Error("No omp daemon is running");
 			token = existing ?? "";
 		}
@@ -767,22 +776,27 @@ class DaemonConnection implements DaemonClient {
 		for (;;) {
 			let conn: IpcConnection | undefined;
 			try {
-				conn = await dial();
+				conn = await dial(this.#options.dir);
 			} catch (error) {
 				lastError = toError(error);
 				// Starting a daemon cannot make a denied endpoint accessible.
 				if (mode === "probe" || isEacces(lastError) || hasFsCode(lastError, "EPERM")) throw lastError;
 				if (mode === "start" && (launchCheckedAt === undefined || Date.now() - launchCheckedAt >= RESPAWN_MS)) {
 					// A recent failed start (ours or any other caller's) holds back the next one.
-					const failure = await readStartFailure();
+					const failure = await readStartFailure(this.#options.dir);
 					// A record for another endpoint (e.g. a since-fixed OMP_DAEMON_TCP) does not hold this one back.
-					if (failure && failure.address === daemonAddress() && Date.now() < startRetryAt(failure)) {
+					if (
+						failure &&
+						failure.address === daemonAddress(this.#options.dir) &&
+						Date.now() < startRetryAt(failure)
+					) {
 						throw startBackoffError(failure);
 					}
 					launchCheckedAt = Date.now();
 					// The daemon keeps its pid across a re-exec and comes back on the same endpoint.
-					if (!(await liveHandover()) && (await claimDaemonLaunch(RESPAWN_MS))) {
-						await noteLaunchedDaemon(spawnDaemon());
+					const { dir } = this.#options;
+					if (!(await liveHandover(dir)) && (await claimDaemonLaunch(RESPAWN_MS, dir))) {
+						await noteLaunchedDaemon(spawnDaemon(dir), dir);
 					}
 				}
 			}
@@ -796,7 +810,9 @@ class DaemonConnection implements DaemonClient {
 					launchCheckedAt = undefined;
 				}
 			}
-			if (Date.now() >= deadline) throw unreachableError(lastError, await startingDaemon());
+			if (Date.now() >= deadline) {
+				throw unreachableError(lastError, await startingDaemon(this.#options.dir), this.#options.dir);
+			}
 			await Bun.sleep(DIAL_RETRY_MS);
 		}
 	}
@@ -1173,6 +1189,28 @@ export function daemonClient(mode?: "startup-only"): Promise<DaemonClient> {
 	return pending;
 }
 
+const atDir = new Map<string, Promise<DaemonConnection>>();
+
+/**
+ * A client of the daemon at `dir` instead of this process's own: Foundry points every agent's
+ * embedding unit at one shared runtime dir (`MNEMOPI_EMBED_DAEMON_DIR`) while each agent keeps its
+ * own daemon for everything else. Only `open`/`attach` of infer units go through it: no board
+ * entries, completions or session leases are registered on this connection.
+ */
+export function daemonClientAt(dir: string): Promise<DaemonClient> {
+	const existing = atDir.get(dir);
+	if (existing) return existing;
+	const client = new DaemonConnection({ spawn: true, upgrade: true, reconnect: true, awaitRestart: true, dir });
+	const pending = client.connect().then(() => client);
+	atDir.set(dir, pending);
+	pending.catch(() => {
+		client.close();
+		if (atDir.get(dir) === pending) atDir.delete(dir);
+	});
+	cancelExitCleanup ??= postmortem.register("daemon-client", () => closeDaemonClient());
+	return pending;
+}
+
 /**
  * Open (find-or-start) a module unit and attach a tunnel to it. The lease is
  * given back when the attach fails, so a failed attempt never keeps the unit alive.
@@ -1302,11 +1340,14 @@ export async function closeDaemonClient(): Promise<void> {
 	shared = undefined;
 	cancelExitCleanup?.();
 	cancelExitCleanup = undefined;
-	if (!pending) return;
-	try {
-		(await pending).close();
-	} catch {
-		// It never connected.
+	const others = [...atDir.values()];
+	atDir.clear();
+	for (const client of pending ? [pending, ...others] : others) {
+		try {
+			(await client).close();
+		} catch {
+			// It never connected.
+		}
 	}
 }
 

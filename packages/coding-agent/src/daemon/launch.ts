@@ -21,9 +21,9 @@ export interface Handover {
 	at: number;
 }
 
-async function readHandover(): Promise<Handover | undefined> {
+async function readHandover(dir?: string): Promise<Handover | undefined> {
 	try {
-		const value: unknown = await Bun.file(daemonHandoverPath()).json();
+		const value: unknown = await Bun.file(daemonHandoverPath(dir)).json();
 		if (!isRecord(value) || typeof value.pid !== "number" || typeof value.at !== "number") return undefined;
 		return {
 			pid: value.pid,
@@ -37,8 +37,8 @@ async function readHandover(): Promise<Handover | undefined> {
 }
 
 /** The handover record of a daemon still re-exec'ing in place: fresh, and its process is alive. */
-export async function liveHandover(): Promise<Handover | undefined> {
-	const handover = await readHandover();
+export async function liveHandover(dir?: string): Promise<Handover | undefined> {
+	const handover = await readHandover(dir);
 	if (!handover || Date.now() - handover.at >= HANDOVER_MAX_AGE_MS) return undefined;
 	return isSameProcess(handover.pid, handover.startedAt) ? handover : undefined;
 }
@@ -47,21 +47,21 @@ export async function liveHandover(): Promise<Handover | undefined> {
  * Name the daemon just launched in the claim, which then holds until that
  * daemon starts (it removes the claim) or exits.
  */
-export async function noteLaunchedDaemon(pid: number): Promise<void> {
+export async function noteLaunchedDaemon(pid: number, dir?: string): Promise<void> {
 	const startedAt = processStartTime(pid);
 	// Exited already, or unidentifiable: a reused pid must not hold the claim.
 	if (startedAt === undefined) return;
 	try {
-		await fs.writeFile(daemonLaunchClaimPath(), JSON.stringify({ pid, startedAt }), { mode: 0o600 });
+		await fs.writeFile(daemonLaunchClaimPath(dir), JSON.stringify({ pid, startedAt }), { mode: 0o600 });
 	} catch (error) {
 		logger.debug("Could not name the launched daemon in the launch claim", { error: errorMessage(error) });
 	}
 }
 
 /** Pid of the launched daemon that is alive but has not started yet, if any. */
-export async function startingDaemon(): Promise<number | undefined> {
+export async function startingDaemon(dir?: string): Promise<number | undefined> {
 	try {
-		const value: unknown = await Bun.file(daemonLaunchClaimPath()).json();
+		const value: unknown = await Bun.file(daemonLaunchClaimPath(dir)).json();
 		if (!isRecord(value) || typeof value.pid !== "number" || typeof value.startedAt !== "number") return undefined;
 		return isSameProcess(value.pid, value.startedAt) ? value.pid : undefined;
 	} catch {
@@ -77,8 +77,8 @@ export async function startingDaemon(): Promise<number | undefined> {
  * unless the daemon it names is still starting: its launch failed or lost the
  * lock, and the next caller takes over.
  */
-export async function claimDaemonLaunch(holdMs: number): Promise<boolean> {
-	const file = daemonLaunchClaimPath();
+export async function claimDaemonLaunch(holdMs: number, dir?: string): Promise<boolean> {
+	const file = daemonLaunchClaimPath(dir);
 	// The check and the takeover run under one OS-backed lock (released if this process dies),
 	// so of the callers that see the same stale claim exactly one replaces it.
 	let lock: FileLockHandle | null = null;
@@ -106,7 +106,7 @@ export async function claimDaemonLaunch(holdMs: number): Promise<boolean> {
 		}
 		// The mtime may run a fraction of a millisecond ahead of `Date.now()`; a claim
 		// further in the future than `holdMs` (the clock stepped back) is stale as well.
-		if (age !== undefined && (Math.abs(age) < holdMs || (await startingDaemon()) !== undefined)) return false;
+		if (age !== undefined && (Math.abs(age) < holdMs || (await startingDaemon(dir)) !== undefined)) return false;
 		await fs.writeFile(file, String(process.pid), { mode: 0o600 });
 		return true;
 	} catch (error) {
