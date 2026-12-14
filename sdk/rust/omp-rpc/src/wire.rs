@@ -3333,6 +3333,13 @@ pub struct AdvisorInfo {
 	pub model: Option<AdvisorModel>,
 }
 
+/// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundryBridge {
+	pub protocol: i64,
+	pub approvals: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
 	#[serde(rename = "sessionId")]
@@ -3432,6 +3439,8 @@ pub struct SessionState {
 	/// Loop mode; null when off. `/loop` switches it.
 	#[serde(default = "default_session_state_loop")]
 	pub r#loop: Option<LoopState>,
+	#[serde(rename = "foundryBridge", default, skip_serializing_if = "Option::is_none")]
+	pub foundry_bridge: Option<FoundryBridge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5028,6 +5037,9 @@ pub struct SelectUiRequest {
 	/// Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise.
 	#[serde(rename = "planFilePath", default, skip_serializing_if = "Option::is_none")]
 	pub plan_file_path: Option<String>,
+	/// Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub meta: Option<Map<String, Value>>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub timeout: Option<i64>,
 }

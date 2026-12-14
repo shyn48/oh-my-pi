@@ -720,6 +720,13 @@ class AdvisorInfo:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class FoundryBridge:
+    """Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call."""
+    protocol: int
+    approvals: str
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionState:
     session_id: str
     model: ModelInfo | None = None
@@ -779,6 +786,7 @@ class SessionState:
     """Current goal mode; null when the session has no goal."""
     loop: LoopState | None = None
     """Loop mode; null when off. `/loop` switches it."""
+    foundry_bridge: FoundryBridge | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1761,6 +1769,8 @@ class SelectUiRequest:
     """On a tool approval of a call dispatched from an eval cell or `bash` tool command: the id of that enclosing call."""
     plan_file_path: str | None = None
     """Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise."""
+    meta: JsonObject | None = None
+    """Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`."""
     timeout: int | None = None
 
 
@@ -1904,6 +1914,8 @@ class ExtensionUiRequest(ExtensionUiRequestMixin):
     """On a tool approval of a call dispatched from an eval cell or `bash` tool command: the id of that enclosing call."""
     plan_file_path: str | None = None
     """Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise."""
+    meta: JsonObject | None = None
+    """Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`."""
     timeout: int | None = None
     message: str | None = None
     placeholder: str | None = None
@@ -2381,6 +2393,14 @@ def parse_advisor_info(value: object, path: str = "AdvisorInfo") -> AdvisorInfo:
     )
 
 
+def parse_foundry_bridge(value: object, path: str = "FoundryBridge") -> FoundryBridge:
+    payload = expect_object(value, path)
+    return FoundryBridge(
+        protocol=required(payload, "protocol", decode_int, path),
+        approvals=required(payload, "approvals", decode_str, path),
+    )
+
+
 def parse_session_state(value: object, path: str = "SessionState") -> SessionState:
     payload = expect_object(value, path)
     return SessionState(
@@ -2423,6 +2443,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
         loop=defaulted(payload, "loop", nullable(parse_loop_state), path, None),
+        foundry_bridge=optional(payload, "foundryBridge", parse_foundry_bridge, path),
     )
 
 
@@ -3489,6 +3510,7 @@ def parse_select_ui_request(value: object, path: str = "SelectUiRequest") -> Sel
         tool_call_id=optional(payload, "toolCallId", decode_str, path),
         parent_tool_call_id=optional(payload, "parentToolCallId", decode_str, path),
         plan_file_path=optional(payload, "planFilePath", decode_str, path),
+        meta=optional(payload, "meta", decode_json_object, path),
         timeout=optional(payload, "timeout", decode_int, path),
     )
 
@@ -3645,6 +3667,7 @@ def parse_extension_ui_request(value: object, path: str = "ExtensionUiRequest") 
         tool_call_id=optional(payload, "toolCallId", decode_str, path),
         parent_tool_call_id=optional(payload, "parentToolCallId", decode_str, path),
         plan_file_path=optional(payload, "planFilePath", decode_str, path),
+        meta=optional(payload, "meta", decode_json_object, path),
         timeout=optional(payload, "timeout", decode_int, path),
         message=optional(payload, "message", decode_str, path),
         placeholder=optional(payload, "placeholder", decode_str, path),
@@ -4703,6 +4726,7 @@ __all__ = [
     "FileMentionItem",
     "FileMentionMessage",
     "FormUiRequest",
+    "FoundryBridge",
     "GetSessionLeaseResult",
     "Goal",
     "GoalModeState",
@@ -4918,6 +4942,7 @@ __all__ = [
     "parse_file_mention_item",
     "parse_file_mention_message",
     "parse_form_ui_request",
+    "parse_foundry_bridge",
     "parse_get_session_lease_result",
     "parse_goal",
     "parse_goal_mode_state",

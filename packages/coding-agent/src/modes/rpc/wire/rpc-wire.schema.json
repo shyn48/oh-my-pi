@@ -2867,6 +2867,22 @@
 			],
 			"description": "One configured advisor: its name, runtime status, and resolved model."
 		},
+		"FoundryBridge": {
+			"type": "object",
+			"properties": {
+				"protocol": {
+					"type": "integer"
+				},
+				"approvals": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"protocol",
+				"approvals"
+			],
+			"description": "Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call."
+		},
 		"SessionState": {
 			"type": "object",
 			"properties": {
@@ -3076,6 +3092,9 @@
 					],
 					"description": "Loop mode; null when off. `/loop` switches it.",
 					"default": null
+				},
+				"foundryBridge": {
+					"$ref": "#/$defs/FoundryBridge"
 				}
 			},
 			"required": [
@@ -5913,6 +5932,12 @@
 				"planFilePath": {
 					"type": "string",
 					"description": "Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise."
+				},
+				"meta": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`."
 				},
 				"timeout": {
 					"type": "integer"

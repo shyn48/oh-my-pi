@@ -308,6 +308,8 @@ export interface ExtensionUIDialogOptions {
 	toolCallId?: string;
 	/** Approval dialogs: the eval or `bash` call that dispatched the gated call, when there is one. Forwarded on RPC `select` requests. */
 	parentToolCallId?: string;
+	/** Foundry: opaque metadata a host may attach to the dialog request (RPC `select` frames carry it as `meta`). */
+	meta?: Record<string, unknown>;
 }
 
 /** Raw terminal input listener for extensions. */

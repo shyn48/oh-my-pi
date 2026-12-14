@@ -556,6 +556,12 @@ export interface AdvisorInfo {
 	model?: AdvisorModel;
 }
 
+/** Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call. */
+export interface FoundryBridge {
+	protocol: number;
+	approvals: string;
+}
+
 export interface SessionState {
 	sessionId: string;
 	model?: ModelInfo;
@@ -615,6 +621,7 @@ export interface SessionState {
 	goal?: GoalModeState | null;
 	/** Loop mode; null when off. `/loop` switches it. */
 	loop?: LoopState | null;
+	foundryBridge?: FoundryBridge;
 }
 
 export interface PublishedShellJob {
@@ -1524,6 +1531,8 @@ export interface SelectUiRequest {
 	parentToolCallId?: string;
 	/** Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise. */
 	planFilePath?: string;
+	/** Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`. */
+	meta?: Record<string, unknown>;
 	timeout?: number;
 }
 

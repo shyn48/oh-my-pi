@@ -22,6 +22,8 @@ import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
 import { COMPUTER_PRELUDE } from "../../eval/mentionable-preludes";
 import {
+	type ExtensionApprovalAnswer,
+	type ExtensionApprovalPrompt,
 	type ExtensionAskDialogQuestion,
 	type ExtensionAskDialogResult,
 	type ExtensionAskDialogSubmitResult,
@@ -1272,6 +1274,7 @@ export function requestRpcSelect(
 			...(dialogOptions?.approval ? { approval: true } : {}),
 			...(dialogOptions?.toolCallId !== undefined && { toolCallId: dialogOptions.toolCallId }),
 			...(dialogOptions?.parentToolCallId !== undefined && { parentToolCallId: dialogOptions.parentToolCallId }),
+			...(dialogOptions?.meta ? { meta: dialogOptions.meta } : {}),
 			timeout: dialogOptions?.timeout,
 		},
 		response => parseValueDialogResponse(response, dialogOptions),
@@ -1977,6 +1980,18 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			dialogOptions?: ExtensionUIDialogOptions,
 		): Promise<string | undefined> {
 			return requestRpcSelect(this.pendingRequests, this.output, title, options, dialogOptions);
+		}
+
+		/**
+		 * Foundry: a tool approval is the select `Approve` / `Deny` on the wire, whatever the prompt offers beyond it.
+		 * The supervisor answers `Approve` for exactly one call; remembered answers (session, folder grants) are TUI-only.
+		 */
+		async approve(
+			prompt: ExtensionApprovalPrompt,
+			dialogOptions?: ExtensionUIDialogOptions,
+		): Promise<ExtensionApprovalAnswer> {
+			const choice = await this.select(prompt.full, ["Approve", "Deny"], { ...dialogOptions, approval: true });
+			return choice === "Approve" ? "once" : "deny";
 		}
 
 		confirm(title: string, message: string, dialogOptions?: ExtensionUIDialogOptions): Promise<boolean> {
@@ -2892,6 +2907,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
 					loop: loopController.state,
+					// Foundry's supervisor refuses to drive a runtime without this marker (see integrations/omp-runtime-foundry).
+					foundryBridge: { protocol: 1, approvals: "select-meta-v1" },
 				};
 				return success(id, "get_state", state);
 			}

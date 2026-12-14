@@ -140,6 +140,10 @@ export const stateDefs = {
 		},
 		"One configured advisor: its name, runtime status, and resolved model.",
 	),
+	FoundryBridge: doc(
+		{ protocol: "number.integer", approvals: "string" },
+		"Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.",
+	),
 	SessionState: {
 		"model?": "ModelInfo",
 		"thinkingLevel?": "ThinkingLevel",
@@ -222,6 +226,7 @@ export const stateDefs = {
 		"contextUsage?": "ContextUsage",
 		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
 		loop: absentAs(doc("LoopState | null", "Loop mode; null when off. `/loop` switches it."), null),
+		"foundryBridge?": "FoundryBridge",
 	},
 
 	PublishedShellJob: {

@@ -2829,6 +2829,28 @@ func (v *AdvisorInfo) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+type FoundryBridge struct {
+	Protocol  int64  `json:"protocol"`
+	Approvals string `json:"approvals"`
+}
+
+func (v *FoundryBridge) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "FoundryBridge", v.decodeFrom)
+}
+
+func (v *FoundryBridge) decodeFrom(raw map[string]json.RawMessage) error {
+	var out FoundryBridge
+	d := fieldDecoder{raw: raw, owner: "FoundryBridge"}
+	d.required("protocol", &out.Protocol)
+	d.required("approvals", &out.Approvals)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionState struct {
 	SessionID     string         `json:"sessionId"`
 	Model         *ModelInfo     `json:"model,omitempty"`
@@ -2887,7 +2909,8 @@ type SessionState struct {
 	// Current goal mode; null when the session has no goal.
 	Goal *GoalModeState `json:"goal"`
 	// Loop mode; null when off. `/loop` switches it.
-	Loop *LoopState `json:"loop"`
+	Loop          *LoopState     `json:"loop"`
+	FoundryBridge *FoundryBridge `json:"foundryBridge,omitempty"`
 }
 
 func (v *SessionState) UnmarshalJSON(data []byte) error {
@@ -2937,6 +2960,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("contextUsage", &out.ContextUsage)
 	d.defaulted("goal", &out.Goal, `null`)
 	d.defaulted("loop", &out.Loop, `null`)
+	d.optional("foundryBridge", &out.FoundryBridge)
 	if d.err != nil {
 		return d.err
 	}
@@ -6431,7 +6455,9 @@ type SelectUiRequest struct {
 	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
 	// Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise.
 	PlanFilePath *string `json:"planFilePath,omitempty"`
-	Timeout      *int64  `json:"timeout,omitempty"`
+	// Foundry: opaque dialog metadata; a tool approval carries `{ kind: 'tool_approval', toolCallId, toolName, approvalMode }`.
+	Meta    map[string]json.RawMessage `json:"meta,omitempty"`
+	Timeout *int64                     `json:"timeout,omitempty"`
 }
 
 func (v *SelectUiRequest) UnmarshalJSON(data []byte) error {
@@ -6455,6 +6481,7 @@ func (v *SelectUiRequest) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("toolCallId", &out.ToolCallID)
 	d.optional("parentToolCallId", &out.ParentToolCallID)
 	d.optional("planFilePath", &out.PlanFilePath)
+	d.optional("meta", &out.Meta)
 	d.optional("timeout", &out.Timeout)
 	if d.err != nil {
 		return d.err

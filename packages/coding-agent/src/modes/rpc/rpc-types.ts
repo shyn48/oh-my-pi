@@ -269,6 +269,8 @@ export interface RpcSessionState {
 	goal: GoalModeState | null;
 	/** Current loop-mode state; `null` when loop mode is off. */
 	loop: RpcLoopState | null;
+	/** Foundry bridge marker: this build carries the Foundry approval patch (signal + `meta` on tool-approval selects). */
+	foundryBridge?: { protocol: number; approvals: string };
 }
 
 export interface RpcAvailableSlashCommand {
@@ -899,6 +901,8 @@ export type RpcExtensionUIRequest =
 			parentToolCallId?: string;
 			/** Absolute path of the plan a plan approval asks about; hosts can open it for review. Omitted otherwise. */
 			planFilePath?: string;
+			/** Foundry: opaque metadata of the dialog; a tool approval carries `{ kind, toolCallId, toolName, approvalMode }`. */
+			meta?: Record<string, unknown>;
 			timeout?: number;
 	  }
 	| { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string; timeout?: number }
