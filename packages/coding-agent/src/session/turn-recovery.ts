@@ -581,6 +581,8 @@ export class TurnRecovery {
 				...options.initialRetryFallback,
 				lastAppliedFallbackThinkingLevel: host.configuredThinkingLevel(),
 				pinned: options.initialRetryFallback.pinned ?? false,
+				// Only start-up usage health pins an initial fallback.
+				usagePinned: options.initialRetryFallback.pinned ?? false,
 			};
 			this.#markFallbackRouted();
 		}
@@ -2737,6 +2739,7 @@ export class TurnRecovery {
 						this.#host.thinkingLevelCeiling(candidate),
 					);
 		const candidateSelector = formatModelStringWithRouting(candidate);
+		const usagePin = options.pinFallback === true && options.cause.trigger === "usage-preflight";
 		const previousModel = this.#host.model();
 		// Capture the edit mode under the outgoing model so the base system prompt
 		// can be re-synced once the swap commits — `edit.modelVariants` and other
@@ -2778,10 +2781,15 @@ export class TurnRecovery {
 				originalThinkingLevel: currentThinkingLevel,
 				lastAppliedFallbackThinkingLevel: nextThinkingLevel,
 				pinned: options.pinFallback === true,
+				usagePinned: usagePin,
 			};
 		} else {
-			this.#activeRetryFallback.lastAppliedFallbackThinkingLevel = nextThinkingLevel;
-			this.#activeRetryFallback.pinned = this.#activeRetryFallback.pinned || options.pinFallback === true;
+			const active = this.#activeRetryFallback;
+			active.lastAppliedFallbackThinkingLevel = nextThinkingLevel;
+			// A pin another cause holds stays unconditional: usage health only lifts a pin it set alone.
+			if (options.pinFallback === true)
+				active.usagePinned = usagePin && (!active.pinned || active.usagePinned === true);
+			active.pinned = active.pinned || options.pinFallback === true;
 		}
 		await this.#host.syncAfterModelChange(previousEditMode, { retryFallback: true });
 		await this.#host.emitSessionEvent({
@@ -3096,10 +3104,30 @@ export class TurnRecovery {
 		return true;
 	}
 
+	/**
+	 * Whether usage health still holds `model` depleted or in reserve. A failed lookup, or accounts
+	 * whose usage is unknown (a 403 on the usage endpoint, an expired report), is no evidence of an
+	 * exhausted quota: the request itself decides, and a failure there walks the chain unpinned.
+	 */
+	async #primaryUsageLimited(model: Model, signal?: AbortSignal): Promise<boolean> {
+		try {
+			const health = await this.#host.modelRegistry.authStorage.health.model(model.provider, {
+				modelId: model.id,
+				sessionId: this.#host.sessionId(),
+				baseUrl: model.baseUrl,
+				reserveFraction: cfgRetryUsageReservePct.get(this.#host.settings) / 100,
+				signal,
+			});
+			return health.state === "depleted" || health.state === "reserve";
+		} catch {
+			return false;
+		}
+	}
+
 	async #maybeRestoreRetryFallbackPrimary(signal?: AbortSignal): Promise<boolean> {
 		const active = this.#activeRetryFallback;
 		if (!active) return false;
-		if (active.pinned) return false;
+		if (active.pinned && !active.usagePinned) return false;
 		if (this.#getRetryFallbackRevertPolicy() !== "cooldown-expiry") return false;
 
 		const { originalSelector: originalSelectorRaw, originalThinkingLevel, lastAppliedFallbackThinkingLevel } = active;
@@ -3134,6 +3162,7 @@ export class TurnRecovery {
 			resolvedPrimary.model ?? this.#host.modelRegistry.find(originalSelector.provider, originalSelector.id);
 		if (!primaryModel) return false;
 		if (cfgOffline.get(this.#host.settings) && primaryModel.provider !== currentModel.provider) return false;
+		if (active.usagePinned && (await this.#primaryUsageLimited(primaryModel, signal))) return false;
 		// The run's abort cancels the lookup; a lookup it rejects ends the turn as that abort.
 		const apiKey = await this.#host.modelRegistry.getApiKey(primaryModel, this.#host.sessionId(), { signal });
 		if (!apiKey) return false;

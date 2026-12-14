@@ -61,6 +61,12 @@ export interface ActiveRetryFallbackState {
 	lastAppliedFallbackThinkingLevel: ConfiguredThinkingLevel | undefined;
 	pinned: boolean;
 	/**
+	 * The pin was set by usage health alone (start-up or pre-prompt preflight found the primary's
+	 * accounts depleted or in reserve). Unlike another pin it lifts once the primary stops reading
+	 * so; see `TurnRecovery.maybeRestoreRetryFallbackPrimary`.
+	 */
+	usagePinned?: boolean;
+	/**
 	 * Set once a turn on the fallback target settles successfully. Until then the
 	 * switch is only a routing decision — nothing has been produced by the new
 	 * model, so no observer may report the run as having used it.
