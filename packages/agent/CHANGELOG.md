@@ -113,6 +113,9 @@
 
 - Reduced prompt-cache invalidations when a tool result arrives after a model request has already been sent. Late results are appended to the conversation rather than replacing the placeholder in the cached prefix.
 - Fixed OpenAI remote compaction so it can still trim an oversized tool result when the tool configuration or reasoning effort changes immediately afterward ([#22950](https://github.com/can1357/oh-my-pi/pull/22950) by [@will-bogusz](https://github.com/will-bogusz)).
+### Fixed
+
+- The turn-prefix and short-summary compaction calls clamp their input to the summarizer budget like the main summary does, so one oversized message in a split turn no longer produces a request past the model window.
 
 ## [19.6.1] - 2026-12-14
 
