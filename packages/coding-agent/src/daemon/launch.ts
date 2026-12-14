@@ -21,9 +21,9 @@ export interface Handover {
 	at: number;
 }
 
-async function readHandover(): Promise<Handover | undefined> {
+async function readHandover(dir?: string): Promise<Handover | undefined> {
 	try {
-		const value: unknown = await Bun.file(daemonHandoverPath()).json();
+		const value: unknown = await Bun.file(daemonHandoverPath(dir)).json();
 		if (!isRecord(value) || typeof value.pid !== "number" || typeof value.at !== "number") return undefined;
 		return {
 			pid: value.pid,
@@ -37,8 +37,8 @@ async function readHandover(): Promise<Handover | undefined> {
 }
 
 /** The handover record of a daemon still re-exec'ing in place: fresh, and its process is alive. */
-export async function liveHandover(): Promise<Handover | undefined> {
-	const handover = await readHandover();
+export async function liveHandover(dir?: string): Promise<Handover | undefined> {
+	const handover = await readHandover(dir);
 	if (!handover || Date.now() - handover.at >= HANDOVER_MAX_AGE_MS) return undefined;
 	return isSameProcess(handover.pid, handover.startedAt) ? handover : undefined;
 }
@@ -49,8 +49,8 @@ export async function liveHandover(): Promise<Handover | undefined> {
  * rather than one per attached client. A claim older than `holdMs` is stale:
  * its launch failed or lost the lock, and the next caller takes over.
  */
-export async function claimDaemonLaunch(holdMs: number): Promise<boolean> {
-	const file = daemonLaunchClaimPath();
+export async function claimDaemonLaunch(holdMs: number, dir?: string): Promise<boolean> {
+	const file = daemonLaunchClaimPath(dir);
 	// The check and the takeover run under one OS-backed lock (released if this process dies),
 	// so of the callers that see the same stale claim exactly one replaces it.
 	let lock: FileLockHandle | null = null;

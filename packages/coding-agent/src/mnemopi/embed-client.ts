@@ -10,6 +10,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isFastembedModelCached } from "@oh-my-pi/pi-mnemopi/core/fastembed-model-cache";
 import { $env, getFastembedCacheDir, logger, withTimeout } from "@oh-my-pi/pi-utils";
+import { daemonClient, daemonClientAt } from "../daemon/client";
+import type { DaemonClient } from "../daemon/protocol";
 import {
 	INFER_CONNECTION_CLOSED,
 	INFER_EMBED_INIT_TIMEOUT_MS,
@@ -54,8 +56,34 @@ export function mnemopiEmbedUnitKey(model: MnemopiEmbedModelId, cacheDir: string
 	return `embed:${model}:${Bun.hash.crc32(mnemopiEmbedCacheDir(cacheDir)).toString(16).padStart(8, "0")}`;
 }
 
+/**
+ * Foundry runs every agent with a private HOME, so each would have its own omp daemon and load its own
+ * copy of the model. With this set, embedding units (only those) open on the daemon at this shared dir;
+ * the agent's own daemon keeps its mesh, leases and everything else.
+ */
+export const MNEMOPI_EMBED_DAEMON_DIR_ENV = "MNEMOPI_EMBED_DAEMON_DIR";
+/** After the shared daemon failed to answer, use the private one this long before trying it again. */
+const SHARED_EMBED_RETRY_MS = 5 * 60_000;
+let sharedEmbedDownUntil = 0;
+
+/** The daemon that serves embedding units: the shared one when configured and reachable, else this process's own. */
+export async function embedDaemon(): Promise<DaemonClient> {
+	const dir = process.env[MNEMOPI_EMBED_DAEMON_DIR_ENV];
+	if (!dir || Date.now() < sharedEmbedDownUntil) return daemonClient();
+	try {
+		return await daemonClientAt(dir);
+	} catch (error) {
+		sharedEmbedDownUntil = Date.now() + SHARED_EMBED_RETRY_MS;
+		logger.warn("mnemopi-embed: shared embedding daemon unavailable; this agent embeds with its own daemon", {
+			dir,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return daemonClient();
+	}
+}
+
 /** Daemon open spec for the embedding worker serving (model, cacheDir). */
-function mnemopiEmbedOpenSpec(model: MnemopiEmbedModelId, cacheDir: string): InferOpenSpec {
+export function mnemopiEmbedOpenSpec(model: MnemopiEmbedModelId, cacheDir: string): InferOpenSpec {
 	const command = resolveWorkerSpawnCmd(MNEMOPI_EMBED_WORKER_ARG);
 	const [application, ...args] = command.cmd;
 	const idleMs = Number($env[MNEMOPI_EMBED_IDLE_MS_ENV]);
@@ -107,7 +135,8 @@ export class MnemopiEmbedClient {
 		const error = await this.load(model, cacheDir);
 		if (error !== undefined) {
 			tracker?.fail(error);
-			logger.debug("mnemopi-embed: init failed", { model, error });
+			// Memory then searches without vectors; say so where an operator looks.
+			logger.warn("mnemopi-embed: init failed; memory search runs without vectors", { model, error });
 			return null;
 		}
 		tracker?.done();
@@ -207,6 +236,7 @@ export class MnemopiEmbedClient {
 			async () => mnemopiEmbedOpenSpec(model, resolvedCacheDir),
 			message => this.#handleMessage(message),
 			error => this.#handleClosed(key, connection, error),
+			embedDaemon,
 		);
 		this.#connections.set(key, connection);
 		return { key, connection, cacheDir: resolvedCacheDir };

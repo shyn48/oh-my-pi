@@ -11,8 +11,8 @@ export function daemonDir(): string {
 }
 
 /** Unix socket or Windows named pipe the daemon listens on. */
-export function daemonEndpoint(): string {
-	return ipcEndpoint(daemonDir(), "daemon");
+export function daemonEndpoint(dir: string = daemonDir()): string {
+	return ipcEndpoint(dir, "daemon");
 }
 
 /** Local endpoint for the daemon's shared file-touch broker. */
@@ -26,8 +26,8 @@ export function daemonDbPath(): string {
 }
 
 /** Shared secret required in every hello (mode 0600). */
-export function daemonTokenPath(): string {
-	return path.join(daemonDir(), "token");
+export function daemonTokenPath(dir: string = daemonDir()): string {
+	return path.join(dir, "token");
 }
 
 /** Single-instance lock held for the daemon's whole lifetime. */
@@ -40,18 +40,18 @@ export function daemonLockPath(): string {
  * `{ pid, startedAt }`. A daemon that wins the lock while that process is
  * still alive steps aside so the successor image can take the lock back.
  */
-export function daemonHandoverPath(): string {
-	return path.join(daemonDir(), "handover.json");
+export function daemonHandoverPath(dir: string = daemonDir()): string {
+	return path.join(dir, "handover.json");
 }
 
 /** Shared claim of the client currently launching the daemon (`launch.ts`); its mtime dates the launch. */
-export function daemonLaunchClaimPath(): string {
-	return path.join(daemonDir(), "launch.claim");
+export function daemonLaunchClaimPath(dir: string = daemonDir()): string {
+	return path.join(dir, "launch.claim");
 }
 
 /** Last failed daemon start, read by clients to back off spawning (`start-failure.ts`). */
-export function daemonStartFailurePath(): string {
-	return path.join(daemonDir(), "start-failure.json");
+export function daemonStartFailurePath(dir: string = daemonDir()): string {
+	return path.join(dir, "start-failure.json");
 }
 
 /** Output logs of one unit. */

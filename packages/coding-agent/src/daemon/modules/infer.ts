@@ -393,10 +393,18 @@ export class InferConnection<Req extends { id: string }, Res extends { type: str
 	#lingerMs = INFER_LINGER_MS;
 	#onMessage: (message: Res) => void;
 	#onClose: (error: Error) => void;
+	#daemon: () => Promise<DaemonClient>;
 
-	constructor(spec: () => Promise<InferOpenSpec>, onMessage: (message: Res) => void, onClose: (error: Error) => void) {
+	constructor(
+		spec: () => Promise<InferOpenSpec>,
+		onMessage: (message: Res) => void,
+		onClose: (error: Error) => void,
+		/** Which daemon serves the unit; this process's own by default. */
+		daemon: () => Promise<DaemonClient> = () => daemonClient(),
+	) {
 		this.#onMessage = onMessage;
 		this.#onClose = onClose;
+		this.#daemon = daemon;
 		// `spec` runs after construction returns: callers' callbacks may reference the
 		// binding this constructor initializes (TDZ if invoked synchronously).
 		void Promise.resolve()
@@ -467,7 +475,7 @@ export class InferConnection<Req extends { id: string }, Res extends { type: str
 		const { key, params, policy } = await spec();
 		this.#lingerMs = Math.min(INFER_LINGER_MS, policy?.idleMs ?? params.idleMs ?? INFER_IDLE_MS);
 		if (this.#closed) return;
-		const client = await daemonClient();
+		const client = await this.#daemon();
 		if (this.#closed) return;
 		this.#client = client;
 		const { unit, lease } = await client.open({

@@ -36,8 +36,9 @@ export class DaemonStartError extends Error {
 	}
 }
 
-/** Where the daemon listens: `OMP_DAEMON_TCP=host:port`, else its local endpoint. */
-export function daemonAddress(): string {
+/** Where the daemon listens: `OMP_DAEMON_TCP=host:port`, else its local endpoint. An explicit `dir` is always a local endpoint. */
+export function daemonAddress(dir?: string): string {
+	if (dir !== undefined) return daemonEndpoint(dir);
 	return daemonTcpAddress() ? `${DAEMON_TCP_ENV}=${process.env[DAEMON_TCP_ENV]}` : daemonEndpoint();
 }
 
@@ -56,10 +57,10 @@ function parseFailure(value: unknown): DaemonStartFailure | undefined {
 }
 
 /** The current failure record; undefined when absent or unreadable. */
-export async function readStartFailure(): Promise<DaemonStartFailure | undefined> {
+export async function readStartFailure(dir?: string): Promise<DaemonStartFailure | undefined> {
 	let text: string;
 	try {
-		text = await fs.readFile(daemonStartFailurePath(), "utf8");
+		text = await fs.readFile(daemonStartFailurePath(dir), "utf8");
 	} catch (error) {
 		if (isEnoent(error)) return undefined;
 		throw error;
