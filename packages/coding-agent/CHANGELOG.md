@@ -5,6 +5,9 @@
 ### Fixed
 
 - Local Mnemopi embeddings now key the daemon's embed unit by the canonical (symlink-resolved) model-cache directory and send that explicit path on every `init`/`embed`, so omp processes whose cache directories are symlinked aliases of one shared cache (for example private `HOME`s sharing a daemon through `OMP_DAEMON_DIR`) share one embedding worker instead of each loading its own, and the worker never resolves a default cache from the environment of whichever process launched it.
+### Changed
+
+- Turn recovery retries a first-event timeout once on the same model, then after two consecutive ones walks `retry.fallbackChains` whatever `retry.fallbackOn` says (`retry.modelFallback: false` opts out; each model is tried once per retry saga). The switch is recorded in the transcript only, never sent to a model.
 
 ## [19.6.1] - 2026-12-14
 

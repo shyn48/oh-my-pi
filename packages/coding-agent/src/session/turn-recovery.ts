@@ -128,6 +128,8 @@ import {
 } from "./settings";
 
 const UNEXPECTED_STOP_MAX_RETRIES = 3;
+/** Consecutive first-event timeouts on one model before turn recovery walks the fallback chain. */
+const FIRST_EVENT_TIMEOUT_FAILOVER = 2;
 // Gateway-routed judges can take ~12s (observed: bifrost judge YES at 12.2s
 // while the client aborted at 4s, dropping the verdict and skipping the nudge).
 // Matches the 15s judgment-adjacent budgets (auth-gateway strict probe,
@@ -486,6 +488,8 @@ export class TurnRecovery {
 	 * the exhausted budget, a cancelled wait, an abort), so no turn inherits another turn's walk.
 	 */
 	readonly #refusalWalkTried = new Set<string>();
+	/** Consecutive first-event timeouts on `model` in the current retry saga; cleared with the saga. */
+	#firstEventTimeouts: { model: string; count: number } | undefined;
 	/** Per-model account walk allowance, snapshotted once and cleared when the retry saga ends. */
 	readonly #accountPolicyRotationsRemaining = new Map<string, number>();
 	#requestBodyReadTimeoutRecoveryPromptSequence: number | undefined;
@@ -1099,9 +1103,47 @@ export class TurnRecovery {
 		return parsed ? formatRetryFallbackBaseSelector(parsed) : selector;
 	}
 
+	/**
+	 * Counts this failed attempt toward the saga's consecutive first-event timeouts on the active model.
+	 * Any other failure, a model change, or a turn with replay-unsafe output (a tool call) resets it.
+	 */
+	#countFirstEventTimeout(message: AssistantMessage, selector: string | undefined): number {
+		if (
+			selector === undefined ||
+			message.stopReason !== "error" ||
+			!AIError.isFirstEventTimeoutMessage(message.errorMessage) ||
+			message.content.some(block => block.type === "toolCall") ||
+			this.#hasReplayUnsafeOutput(message)
+		) {
+			this.#firstEventTimeouts = undefined;
+			return 0;
+		}
+		const model = this.#refusalWalkKey(selector);
+		const count = this.#firstEventTimeouts?.model === model ? this.#firstEventTimeouts.count + 1 : 1;
+		this.#firstEventTimeouts = { model, count };
+		return count;
+	}
+
+	/** Persists why the model changed. Transcript-only: `excludeFromContext` keeps it out of every model request. */
+	#recordFirstEventFallback(from: string, timeouts: number): void {
+		const active = this.#host.model();
+		if (!active) return;
+		const to = formatModelStringWithRouting(active);
+		this.#host.sessionManager.appendCustomMessageEntry(
+			"model-fallback-notice",
+			`Model fallback: ${from} had ${timeouts} consecutive first-event timeouts (no stream event before the deadline); switched to ${to} and retrying.`,
+			true,
+			{ from, to, timeouts },
+			"agent",
+			undefined,
+			true,
+		);
+	}
+
 	/** Resolve the pending retry promise; the saga is over, and so is its refusal walk. */
 	resolveRetry(): void {
 		this.#refusalWalkTried.clear();
+		this.#firstEventTimeouts = undefined;
 		this.#reasoningRefusalRetriedModel = undefined;
 		this.#accountPolicyRotationsRemaining.clear();
 		if (this.#retryResolve) {
@@ -3182,6 +3224,7 @@ export class TurnRecovery {
 			this.#genericAbortStreak = 0;
 			this.#retryCancelRequested = false;
 			this.#retryContinuation++;
+			this.#firstEventTimeouts = undefined;
 		}
 		this.#retryAttempt++;
 		this.#genericAbortStreak =
@@ -3401,6 +3444,8 @@ export class TurnRecovery {
 		const currentSelector = currentModel
 			? formatRetryFallbackSelector(currentModel, this.#host.thinkingLevel())
 			: undefined;
+		const firstEventTimeouts = this.#countFirstEventTimeout(message, currentSelector);
+		const firstEventFailover = firstEventTimeouts >= FIRST_EVENT_TIMEOUT_FAILOVER;
 		if (accountPolicyDenial && currentModel) {
 			const accountPolicyKey = `${currentModel.provider}/${currentModel.id}`;
 			const rotationsRemaining =
@@ -3571,11 +3616,15 @@ export class TurnRecovery {
 			// one model at most once per turn, so A -> B -> A terminates whatever the
 			// chains say.
 			const refusalWalkKey = this.#refusalWalkKey(currentSelector);
-			const refusalWalkRepeats = classifierRefusal && this.#refusalWalkTried.has(refusalWalkKey);
+			const refusalWalkRepeats =
+				(classifierRefusal || firstEventFailover) && this.#refusalWalkTried.has(refusalWalkKey);
 			if (
 				allowModelFallback &&
 				retrySettings.modelFallback &&
-				retryFallbackAdmits(retrySettings.fallbackOn, AIError.is(id, AIError.Flag.UsageLimit)) &&
+				// A first-event timeout waits out one retry on the current route, then fails over regardless of `fallbackOn`.
+				(firstEventTimeouts > 0
+					? firstEventFailover
+					: retryFallbackAdmits(retrySettings.fallbackOn, AIError.is(id, AIError.Flag.UsageLimit))) &&
 				!staleUsageLimit &&
 				!thinkingLoop &&
 				!sameModelSteerReplay &&
@@ -3583,9 +3632,8 @@ export class TurnRecovery {
 				!refusalWalkRepeats &&
 				!this.#isFirstAttemptMidStreamSocketDrop(message, id, retryBudgetExhausted)
 			) {
-				if (classifierRefusal) {
-					this.#refusalWalkTried.add(refusalWalkKey);
-				} else {
+				if (classifierRefusal || firstEventFailover) this.#refusalWalkTried.add(refusalWalkKey);
+				if (!classifierRefusal) {
 					// A usage-limit wait already knows when this provider can serve
 					// the session again (report reset, merged credential block,
 					// sibling unblock); cooling down for less sends the revert back
@@ -3597,7 +3645,7 @@ export class TurnRecovery {
 				switchedModel = await this.#tryRetryModelFallback(currentSelector, message, {
 					excludeProvider: longUsageLimitFallback ? currentModel.provider : undefined,
 					pinFallback: classifierRefusal,
-					refusalWalk: classifierRefusal,
+					refusalWalk: classifierRefusal || firstEventFailover,
 					preserveFailedTurn,
 					wrapAround: longUsageLimitFallback,
 					// Deferring a chain candidate only pays when the code below makes
@@ -3690,6 +3738,22 @@ export class TurnRecovery {
 				? `Fallback skipped for context fit: ${this.#contextFitRejections.join(", ")}.`
 				: undefined;
 		const withFitSkipped = (error: string): string => (fitSkipped ? `${error}\n\n${fitSkipped}` : error);
+		// Two first-event timeouts and no model left to try: say so instead of replaying the dead route.
+		if (
+			firstEventFailover &&
+			allowModelFallback &&
+			retrySettings.modelFallback &&
+			!switchedModel &&
+			!switchedCredential
+		) {
+			const attempt = this.#retryAttempt - 1;
+			message.errorMessage = `${this.#firstEventTimeouts?.model} produced no stream event on ${firstEventTimeouts} consecutive attempts and no eligible fallback model is available: ${terminalError}`;
+			await this.#closeRetrySaga(
+				{ success: false, attempt, finalError: withFitSkipped(message.errorMessage) },
+				{ terminalTurn: message, retryErrors: { status: "superseded" } },
+			);
+			return false;
+		}
 		if (retryBudgetExhausted && staleUsageLimit) {
 			// The spent attempts and their backoff belong to the replaced provider.
 			// Give the selected model its first request without inheriting the old
@@ -3786,6 +3850,9 @@ export class TurnRecovery {
 		}
 
 		await this.#recordPendingRetryError(message, id, { switchedCredential, switchedModel, delayMs });
+		if (switchedModel && firstEventFailover && currentSelector) {
+			this.#recordFirstEventFallback(this.#refusalWalkKey(currentSelector), firstEventTimeouts);
+		}
 		// Quota resets elapse while the machine sleeps; capture the deadline before event delivery.
 		const usageResetDeadline = AIError.is(id, AIError.Flag.UsageLimit) ? Date.now() + delayMs : undefined;
 

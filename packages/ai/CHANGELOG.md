@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A stream that produced no first event is no longer replayed by the provider retry loop, so turn recovery can count the timeouts and fail over; Anthropic response headers and the first event now share one first-event deadline per attempt. A Codex base URL that already ends in `/responses` is used as is.
+
 ## [19.6.1] - 2026-12-14
 
 ### Fixed
