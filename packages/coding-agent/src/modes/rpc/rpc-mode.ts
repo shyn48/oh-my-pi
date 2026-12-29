@@ -83,6 +83,7 @@ import { USER_INTERRUPT_LABEL } from "../../session/messages";
 import { createSkillPromptMessage } from "../skill-command";
 import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
+import { planModeRefusal } from "../../slash-commands/builtin-modes";
 import type { SlashCommandHostFeature } from "../../slash-commands/types";
 import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
 import { cfgSttEnabled } from "../../stt/settings";
@@ -108,6 +109,7 @@ import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } f
 import { RpcBtwController } from "./rpc-btw";
 import { RpcGoalController } from "./rpc-goal";
 import { RpcLoopController } from "./rpc-loop";
+import { askPlanApproval } from "./rpc-foundry-plan";
 import { RpcPlanController } from "./rpc-plan";
 import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
@@ -1880,15 +1882,28 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 	const pendingExtensionRequests = new RpcPendingExtensionRequests();
 	// Plan approvals are approval-flagged selects that name the plan file, so the host can open it.
-	const planController = new RpcPlanController(session, (request, signal) =>
-		requestRpcDialog(
-			pendingExtensionRequests,
-			output,
-			{ signal },
-			undefined,
-			{ method: "select", approval: true, ...request },
-			response => parseValueDialogResponse(response, undefined),
-		),
+	const planController = new RpcPlanController(
+		session,
+		(request, signal) =>
+			requestRpcDialog(
+				pendingExtensionRequests,
+				output,
+				{ signal },
+				undefined,
+				{ method: "select", approval: true, ...request },
+				response => parseValueDialogResponse(response, undefined),
+			),
+		{
+			stateChanged: enabled => output({ type: "foundry_plan_state", version: 1, enabled }),
+			approve: (title, plan, signal) =>
+				askPlanApproval(title, plan, {
+					ask: rpcUiContext.askDialogEnabled
+						? questions => requestRpcAskDialog(pendingExtensionRequests, output, questions, { signal })
+						: undefined,
+					select: (question, options) =>
+						requestRpcSelect(pendingExtensionRequests, output, question, options, { signal }),
+				}),
+		},
 	);
 	// The session's one switch reconciler runs once a transcript change commits, whoever started it: a loop on
 	// another transcript ends, and plan mode is reconciled.
@@ -2264,6 +2279,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	});
 	await goalController.reconcile();
 	await goalController.settled();
+	await planController.restoreJournaled();
 
 	// Discriminates a store failure from any other dispose rejection below.
 	let persistenceFailure: Error | undefined;
@@ -2908,7 +2924,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					goal: session.getGoalModeState() ?? null,
 					loop: loopController.state,
 					// Foundry's supervisor refuses to drive a runtime without this marker (see integrations/omp-runtime-foundry).
-					foundryBridge: { protocol: 1, approvals: "select-meta-v1" },
+					foundryBridge: { protocol: 1, approvals: "select-meta-v1", plan: "rpc-v1" },
 				};
 				return success(id, "get_state", state);
 			}
@@ -2941,6 +2957,24 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return success(id, "goal", await goalController.handle(command));
 				} catch (goalError) {
 					return error(id, "goal", goalError instanceof Error ? goalError.message : String(goalError));
+				}
+			}
+
+			// Foundry: `/plan` as a command with an answer, so the host reads the mode instead of parsing text.
+			case "plan": {
+				try {
+					if (command.op === "enter") {
+						const refusal = planController.state().enabled ? undefined : planModeRefusal(session);
+						if (refusal) return error(id, "plan", refusal);
+						await planController.setEnabled(true);
+					} else if (command.op === "exit") {
+						await planController.setEnabled(false);
+					} else if (command.op !== "get") {
+						return error(id, "plan", "Unknown plan op");
+					}
+					return success(id, "plan", planController.state());
+				} catch (planError) {
+					return error(id, "plan", toError(planError).message);
 				}
 			}
 

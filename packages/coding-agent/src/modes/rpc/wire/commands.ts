@@ -119,6 +119,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		result: "GoalResult",
 	},
 	{
+		name: "plan",
+		doc: "Read, enter or leave plan mode (Foundry: the interactive `/plan` command has no other RPC route). The agent submits a plan with `propose`; the human's approval arrives as an `ask` or `select` UI request.",
+		params: { op: "PlanOp" },
+		result: "PlanResult",
+	},
+	{
 		name: "set_ask_dialog",
 		doc: "Opt in to `ask` UI requests; returns the applied setting.",
 		params: { enabled: "boolean" },

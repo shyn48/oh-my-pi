@@ -64,8 +64,9 @@ afterEach(async () => {
 	for (const rpc of open.splice(0)) await rpc.close();
 });
 
-async function startRpc(extraArgs: string[] = []): Promise<Rpc> {
+async function startRpc(extraArgs: string[] = [], agentConfig?: string): Promise<Rpc> {
 	const temp = await TempDir.create("rpc-foundry-bridge-");
+	if (agentConfig) await Bun.write(temp.join("agent", "config.yml"), agentConfig);
 	const provider = temp.join("scripted.ts");
 	await Bun.write(provider, SCRIPTED_PROVIDER);
 	const child = Bun.spawn(
@@ -163,13 +164,14 @@ async function startRpc(extraArgs: string[] = []): Promise<Rpc> {
 }
 
 const calls = (...list: Array<{ name: string; arguments: Record<string, unknown> }>) => JSON.stringify(list);
+const text = (frame: Frame) => JSON.stringify(frame.result ?? "");
 
 describe("get_state.foundryBridge", () => {
 	it("carries the exact marker the Foundry supervisor checks", async () => {
 		const rpc = await startRpc();
 		const state = await rpc.request({ id: "s", type: "get_state" });
 		expect(state.success).toBe(true);
-		expect((state.data as Frame).foundryBridge).toEqual({ protocol: 1, approvals: "select-meta-v1" });
+		expect((state.data as Frame).foundryBridge).toEqual({ protocol: 1, approvals: "select-meta-v1", plan: "rpc-v1" });
 	}, 90_000);
 });
 
@@ -245,4 +247,199 @@ describe("tool approval over RPC", () => {
 		const state = await rpc.request({ id: "s", type: "get_state" });
 		expect((state.data as Frame).isStreaming).toBe(false);
 	}, 120_000);
+});
+
+describe("plan RPC", () => {
+	it("gets, enters and exits plan mode, announcing each change with a foundry_plan_state frame", async () => {
+		const rpc = await startRpc();
+		const get = await rpc.request({ id: "g1", type: "plan", op: "get" });
+		expect(get).toMatchObject({ success: true, command: "plan", data: { enabled: false, planFilePath: null } });
+
+		const from = rpc.frames.length;
+		const entered = await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		expect(entered).toMatchObject({ success: true, data: { enabled: true, planFilePath: "local://PLAN.md" } });
+		expect(rpc.frames.slice(from).filter(f => f.type === "foundry_plan_state")).toEqual([
+			{ type: "foundry_plan_state", version: 1, enabled: true },
+		]);
+		// Entering again changes nothing and announces nothing.
+		await rpc.request({ id: "e2", type: "plan", op: "enter" });
+		expect(rpc.frames.slice(from).filter(f => f.type === "foundry_plan_state")).toHaveLength(1);
+
+		const exited = await rpc.request({ id: "x1", type: "plan", op: "exit" });
+		expect(exited).toMatchObject({ success: true, data: { enabled: false, planFilePath: null } });
+		expect(
+			rpc.frames
+				.slice(from)
+				.filter(f => f.type === "foundry_plan_state")
+				.map(f => f.enabled),
+		).toEqual([true, false]);
+		const bad = await rpc.request({ id: "b1", type: "plan", op: "nope" });
+		expect(bad.success).toBe(false);
+	}, 90_000);
+
+	it("ends plan mode with the session it was set in", async () => {
+		const rpc = await startRpc();
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const from = rpc.frames.length;
+		const created = await rpc.request({ id: "n1", type: "new_session" });
+		expect(created.success).toBe(true);
+		expect(rpc.frames.slice(from).filter(f => f.type === "foundry_plan_state")).toEqual([
+			{ type: "foundry_plan_state", version: 1, enabled: false },
+		]);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: false });
+	}, 90_000);
+
+	it("goes back into plan mode with a session that was left in it", async () => {
+		// A restarted agent resumes its transcript: coming back outside plan mode would hand it write access nobody approved.
+		const rpc = await startRpc();
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const turn = rpc.frames.length;
+		rpc.send({ id: "p1", type: "prompt", message: calls({ name: "read", arguments: { path: "scripted.ts" } }) });
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p1", 30_000, turn);
+		const { sessionFile } = (await rpc.request({ id: "s1", type: "get_state" })).data as Frame;
+		await rpc.request({ id: "n1", type: "new_session" });
+		const from = rpc.frames.length;
+		const back = await rpc.request({ id: "w1", type: "switch_session", sessionPath: sessionFile });
+		expect(back.success).toBe(true);
+		expect(rpc.frames.slice(from).filter(f => f.type === "foundry_plan_state")).toEqual([
+			{ type: "foundry_plan_state", version: 1, enabled: true },
+		]);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: true });
+	}, 90_000);
+
+	it("approves only the plan the human read: whole, and unchanged since", async () => {
+		const rpc = await startRpc();
+		await rpc.request({ id: "ask", type: "set_ask_dialog", enabled: true });
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const isAsk = (f: Frame) => f.type === "extension_ui_request" && f.method === "ask";
+		const propose = (id: string, content: string) =>
+			rpc.send({
+				id,
+				type: "prompt",
+				message: calls(
+					{ name: "write", arguments: { path: "local://demo-plan.md", content } },
+					{ name: "bash", arguments: { command: "propose demo" } },
+				),
+			});
+
+		// Too long to show whole: the human is not asked.
+		const long = rpc.frames.length;
+		propose("p1", "x".repeat(4000));
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p1", 30_000, long);
+		expect(rpc.frames.slice(long).some(isAsk)).toBe(false);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: true });
+
+		// Rewritten while the human was reading it: the answer does not count.
+		const from = rpc.frames.length;
+		propose("p2", "# Plan\n\n- read\n");
+		const ask = await rpc.wait(isAsk, 30_000, from);
+		const file = [...new Bun.Glob("**/demo-plan.md").scanSync({ cwd: rpc.temp.path(), absolute: true, dot: true })];
+		expect(file).toHaveLength(1);
+		fs.writeFileSync(file[0]!, "# Plan\n\n- something else\n");
+		rpc.send({
+			type: "extension_ui_response",
+			id: ask.frame.id,
+			answers: [{ id: "plan", selectedOptions: ["Approve and start implementing"] }],
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p2", 30_000, from);
+		expect((await rpc.request({ id: "g2", type: "plan", op: "get" })).data).toMatchObject({ enabled: true });
+	}, 90_000);
+
+	it("never autosaves an approved plan, whatever plan.autosave says", async () => {
+		// `plan.autosave` copies the approved plan through the runtime's own file calls, which follow a `.omp/plans` symlink out of the workspace.
+		const rpc = await startRpc([], "plan:\n  autosave: true\n");
+		await rpc.request({ id: "ask", type: "set_ask_dialog", enabled: true });
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const from = rpc.frames.length;
+		rpc.send({
+			id: "p1",
+			type: "prompt",
+			message: calls(
+				{ name: "write", arguments: { path: "local://auto-plan.md", content: "# Plan\n\n- x\n" } },
+				{ name: "bash", arguments: { command: "propose auto" } },
+			),
+		});
+		const ask = await rpc.wait(f => f.type === "extension_ui_request" && f.method === "ask", 30_000, from);
+		rpc.send({
+			type: "extension_ui_response",
+			id: ask.frame.id,
+			answers: [{ id: "plan", selectedOptions: ["Approve and start implementing"] }],
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p1", 30_000, from);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: false });
+		expect(fs.existsSync(path.join(rpc.temp.path(), ".omp", "plans"))).toBe(false);
+	}, 90_000);
+
+	it("keeps write access read-only until the human approves the proposed plan", async () => {
+		const rpc = await startRpc();
+		await rpc.request({ id: "ask", type: "set_ask_dialog", enabled: true });
+		await rpc.request({ id: "e1", type: "plan", op: "enter" });
+		const outside = path.join(rpc.temp.path(), "outside.txt");
+		const plan = "# Plan\n\n- change the thing\n";
+
+		// Plan mode refuses a write that is not the plan file.
+		const from = rpc.frames.length;
+		rpc.send({
+			id: "p1",
+			type: "prompt",
+			message: calls({ name: "write", arguments: { path: outside, content: "x" } }),
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p1", 30_000, from);
+		expect(fs.existsSync(outside)).toBe(false);
+		expect(rpc.frames.slice(from).find(f => f.type === "tool_execution_end")?.isError).toBe(true);
+
+		// The agent writes its plan and proposes it; the host's `ask` answer keeps planning, then approves.
+		const proposeFrom = rpc.frames.length;
+		rpc.send({
+			id: "p2",
+			type: "prompt",
+			message: calls(
+				{ name: "write", arguments: { path: "local://demo-plan.md", content: plan } },
+				{ name: "bash", arguments: { command: "propose demo" } },
+			),
+		});
+		const refine = await rpc.wait(f => f.type === "extension_ui_request" && f.method === "ask", 30_000, proposeFrom);
+		const questions = refine.frame.questions as Array<{
+			id: string;
+			options: Array<{ label: string; preview?: string }>;
+		}>;
+		expect(questions[0]!.options[0]!.preview).toBe(plan);
+		rpc.send({
+			type: "extension_ui_response",
+			id: refine.frame.id,
+			answers: [{ id: "plan", selectedOptions: ["Keep planning"], customInput: "add a test" }],
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p2", 30_000, proposeFrom);
+		expect(rpc.frames.slice(proposeFrom).some(f => f.type === "foundry_plan_state" && f.enabled === false)).toBe(
+			false,
+		);
+		expect((await rpc.request({ id: "g1", type: "plan", op: "get" })).data).toMatchObject({ enabled: true });
+
+		const approveFrom = rpc.frames.length;
+		rpc.send({ id: "p3", type: "prompt", message: calls({ name: "bash", arguments: { command: "propose demo" } }) });
+		const approve = await rpc.wait(f => f.type === "extension_ui_request" && f.method === "ask", 30_000, approveFrom);
+		rpc.send({
+			type: "extension_ui_response",
+			id: approve.frame.id,
+			answers: [{ id: "plan", selectedOptions: ["Approve and start implementing"] }],
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p3", 30_000, approveFrom);
+		expect(rpc.frames.slice(approveFrom).some(f => f.type === "foundry_plan_state" && f.enabled === false)).toBe(
+			true,
+		);
+		expect((await rpc.request({ id: "g2", type: "plan", op: "get" })).data).toMatchObject({ enabled: false });
+
+		// Write access is back.
+		const afterFrom = rpc.frames.length;
+		rpc.send({
+			id: "p4",
+			type: "prompt",
+			message: calls({ name: "write", arguments: { path: outside, content: "now" } }),
+		});
+		await rpc.wait(f => f.type === "prompt_result" && f.id === "p4", 30_000, afterFrom);
+		expect(fs.readFileSync(outside, "utf8")).toBe("now");
+		expect(text(rpc.frames.slice(approveFrom).find(f => f.type === "tool_execution_end") ?? {})).toContain(
+			"approved",
+		);
+	}, 180_000);
 });

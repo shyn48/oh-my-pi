@@ -415,6 +415,8 @@ export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
 
 export type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
 
+export type PlanOp = "get" | "enter" | "exit";
+
 export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
 
 export type SlashCommandSource = "builtin" | "skill" | "extension" | "custom" | "mcp_prompt" | "file";
@@ -556,10 +558,17 @@ export interface AdvisorInfo {
 	model?: AdvisorModel;
 }
 
-/** Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call. */
+/** Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision. */
 export interface FoundryBridge {
 	protocol: number;
 	approvals: string;
+	plan?: string;
+}
+
+/** Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off). */
+export interface PlanResult {
+	enabled: boolean;
+	planFilePath: string | null;
 }
 
 export interface SessionState {
@@ -1451,6 +1460,13 @@ export interface BtwRecordEvent {
 	inject?: string;
 }
 
+/** Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan. */
+export interface FoundryPlanStateEvent {
+	type: "foundry_plan_state";
+	version: number;
+	enabled: boolean;
+}
+
 /** Output of a builtin slash command. */
 export interface CommandOutputEvent {
 	type: "command_output";
@@ -1799,7 +1815,7 @@ export interface HostUriSchemeDefinition {
 }
 
 /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
-export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationLevelsEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | LoopUpdatedEvent | RpcFrameErrorEvent | RpcAgentEvent;
+export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationLevelsEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | LoopUpdatedEvent | FoundryPlanStateEvent | RpcFrameErrorEvent | RpcAgentEvent;
 
 /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
 export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
@@ -1882,6 +1898,10 @@ export interface GoalParams {
 	op: GoalOp;
 	objective?: string;
 	token_budget?: number;
+}
+
+export interface PlanParams {
+	op: PlanOp;
 }
 
 export interface SetAskDialogParams {
@@ -2227,6 +2247,7 @@ export interface RpcWireCommands {
 	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
 	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
 	goal: { params: GoalParams; result: GoalResult };
+	plan: { params: PlanParams; result: PlanResult };
 	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
 	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
 	get_entries: { params: GetEntriesParams; result: SessionEntries };

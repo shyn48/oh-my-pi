@@ -2115,6 +2115,27 @@ func (v *GoalOp) UnmarshalJSON(data []byte) error {
 	return unknownValue("GoalOp", s)
 }
 
+type PlanOp string
+
+const (
+	PlanOpGet   PlanOp = "get"
+	PlanOpEnter PlanOp = "enter"
+	PlanOpExit  PlanOp = "exit"
+)
+
+func (v *PlanOp) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "PlanOp")
+	if err != nil {
+		return err
+	}
+	switch value := PlanOp(s); value {
+	case PlanOpGet, PlanOpEnter, PlanOpExit:
+		*v = value
+		return nil
+	}
+	return unknownValue("PlanOp", s)
+}
+
 type GoalStatus string
 
 const (
@@ -2829,10 +2850,11 @@ func (v *AdvisorInfo) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
-// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call.
+// Foundry's bridge marker: tool-approval selects carry `meta` binding them to their call; `plan` names the `plan` command's revision.
 type FoundryBridge struct {
-	Protocol  int64  `json:"protocol"`
-	Approvals string `json:"approvals"`
+	Protocol  int64   `json:"protocol"`
+	Approvals string  `json:"approvals"`
+	Plan      *string `json:"plan,omitempty"`
 }
 
 func (v *FoundryBridge) UnmarshalJSON(data []byte) error {
@@ -2844,6 +2866,29 @@ func (v *FoundryBridge) decodeFrom(raw map[string]json.RawMessage) error {
 	d := fieldDecoder{raw: raw, owner: "FoundryBridge"}
 	d.required("protocol", &out.Protocol)
 	d.required("approvals", &out.Approvals)
+	d.optional("plan", &out.Plan)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// Outcome of every `plan` op: whether plan mode is on and the plan file it targets (null while off).
+type PlanResult struct {
+	Enabled      bool    `json:"enabled"`
+	PlanFilePath *string `json:"planFilePath"`
+}
+
+func (v *PlanResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "PlanResult", v.decodeFrom)
+}
+
+func (v *PlanResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out PlanResult
+	d := fieldDecoder{raw: raw, owner: "PlanResult"}
+	d.required("enabled", &out.Enabled)
+	d.nullable("planFilePath", &out.PlanFilePath)
 	if d.err != nil {
 		return d.err
 	}
@@ -6195,6 +6240,34 @@ func (v BtwRecordEvent) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), `"type":"btw_record"`, nil)
 }
 
+// Foundry: plan mode turned on or off, by a host `plan` command, a session change or an approved plan.
+type FoundryPlanStateEvent struct {
+	Version int64 `json:"version"`
+	Enabled bool  `json:"enabled"`
+}
+
+func (v *FoundryPlanStateEvent) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "FoundryPlanStateEvent", v.decodeFrom)
+}
+
+func (v *FoundryPlanStateEvent) decodeFrom(raw map[string]json.RawMessage) error {
+	var out FoundryPlanStateEvent
+	d := fieldDecoder{raw: raw, owner: "FoundryPlanStateEvent"}
+	d.constant("type", "foundry_plan_state")
+	d.required("version", &out.Version)
+	d.required("enabled", &out.Enabled)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v FoundryPlanStateEvent) MarshalJSON() ([]byte, error) {
+	type plain FoundryPlanStateEvent
+	return encodeObject(plain(v), `"type":"foundry_plan_state"`, nil)
+}
+
 // Output of a builtin slash command.
 type CommandOutputEvent struct {
 	Text string `json:"text"`
@@ -7656,6 +7729,7 @@ func (CommandOutputEvent) isRpcNotification()           {}
 func (SessionInfoUpdateEvent) isRpcNotification()       {}
 func (ConfigUpdateEvent) isRpcNotification()            {}
 func (LoopUpdatedEvent) isRpcNotification()             {}
+func (FoundryPlanStateEvent) isRpcNotification()        {}
 func (RpcFrameErrorEvent) isRpcNotification()           {}
 func (AgentStartEvent) isRpcNotification()              {}
 func (AgentEndEvent) isRpcNotification()                {}
@@ -7753,6 +7827,8 @@ func (v *RpcNotification) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[ConfigUpdateEvent](raw)
 	case "loop_updated":
 		value, err = decodeVariant[LoopUpdatedEvent](raw)
+	case "foundry_plan_state":
+		value, err = decodeVariant[FoundryPlanStateEvent](raw)
 	case "rpc_frame_error":
 		value, err = decodeVariant[RpcFrameErrorEvent](raw)
 	case "agent_start":
@@ -7876,6 +7952,7 @@ func (CommandOutputEvent) isRpcServerFrame()           {}
 func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
 func (ConfigUpdateEvent) isRpcServerFrame()            {}
 func (LoopUpdatedEvent) isRpcServerFrame()             {}
+func (FoundryPlanStateEvent) isRpcServerFrame()        {}
 func (RpcFrameErrorEvent) isRpcServerFrame()           {}
 func (AgentStartEvent) isRpcServerFrame()              {}
 func (AgentEndEvent) isRpcServerFrame()                {}
@@ -7983,6 +8060,8 @@ func (v *RpcServerFrame) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[ConfigUpdateEvent](raw)
 	case "loop_updated":
 		value, err = decodeVariant[LoopUpdatedEvent](raw)
+	case "foundry_plan_state":
+		value, err = decodeVariant[FoundryPlanStateEvent](raw)
 	case "rpc_frame_error":
 		value, err = decodeVariant[RpcFrameErrorEvent](raw)
 	case "agent_start":
@@ -8893,6 +8972,18 @@ type GoalCommand struct {
 func (c Commands) Goal(ctx context.Context, p GoalCommand) (GoalResult, error) {
 	var out GoalResult
 	err := c.call(ctx, "goal", p, 0, &out)
+	return out, err
+}
+
+// PlanCommand holds the parameters of "plan".
+type PlanCommand struct {
+	Op PlanOp `json:"op"`
+}
+
+// Plan sends "plan": Read, enter or leave plan mode (Foundry: the interactive `/plan` command has no other RPC route). The agent submits a plan with `propose`; the human's approval arrives as an `ask` or `select` UI request.
+func (c Commands) Plan(ctx context.Context, p PlanCommand) (PlanResult, error) {
+	var out PlanResult
+	err := c.call(ctx, "plan", p, 0, &out)
 	return out, err
 }
 

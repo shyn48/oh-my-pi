@@ -157,7 +157,7 @@ const PLAN_YOLO_REFUSAL = "Plan mode is unavailable in a --plan-yolo session.";
  * @param session the session that would enter plan mode
  * @returns the refusal shown to the user, if any
  */
-function planModeRefusal(
+export function planModeRefusal(
 	session: Pick<AgentSession, "settings" | "restrictToolNames" | "getGoalModeState" | "planYoloConfigured">,
 ): string | undefined {
 	if (!cfgPlanEnabled.get(session.settings)) return "Plan mode is disabled. Enable it in settings (plan.enabled).";
