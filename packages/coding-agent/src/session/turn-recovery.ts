@@ -3323,7 +3323,9 @@ export class TurnRecovery {
 		if (!primaryModel) return false;
 		if (cfgOffline.get(this.#host.settings) && primaryModel.provider !== currentModel.provider) return false;
 		// Quota can return before its reported reset (a redeemed reset, a new account) or stay spent after it
-		// (another window), so only a healthy reading decides. The reading comes from cached usage reports.
+		// (another window), so a reading decides. The reading comes from cached usage reports. An unknown one (a usage
+		// endpoint that answers 403, an expired report) is no evidence of a spent quota: the request itself decides,
+		// or a lookup that never recovers would hold the session on the fallback for its whole life.
 		if (active.usageResetAt !== undefined) {
 			let health: ModelUsageHealth;
 			try {
@@ -3335,7 +3337,7 @@ export class TurnRecovery {
 			}
 			if (signal?.aborted || this.#activeRetryFallback !== active || this.#host.model() !== currentModel)
 				return false;
-			if (health.state !== "healthy") {
+			if (health.state === "depleted" || health.state === "reserve") {
 				active.usageResetAt = earliestUsageReset(health, Date.now()) ?? null;
 				return false;
 			}
