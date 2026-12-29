@@ -567,6 +567,37 @@ describe("provider secret stream", () => {
 		expect(block).toMatchObject({ type: "thinking", thinkingSignature: undefined });
 	});
 
+	it("streams a replayed block as itself when the abandoned one's end is read after the replay refilled its index", async () => {
+		const { obfuscator, raw, inner, stream } = fixture();
+		const reply = `the replayed answer streams in pieces and quotes ${LITERAL} before it ends cleanly`;
+		inner.push({ type: "start", partial: raw });
+		raw.content.push({ type: "thinking", thinking: "" });
+		inner.push({ type: "thinking_start", contentIndex: 0, partial: raw });
+		await setImmediate();
+		// The provider ends the open block, empties its message and replays into it before the projector reads that end.
+		inner.push({ type: "thinking_end", contentIndex: 0, content: "", partial: raw });
+		const block: TextContent = { type: "text", text: "" };
+		raw.content.splice(0, 1, block);
+		inner.push({ type: "text_start", contentIndex: 0, partial: raw });
+		for (let at = 0; at < reply.length; at += 20) {
+			await setImmediate();
+			const delta = reply.slice(at, at + 20);
+			block.text += delta;
+			inner.push({ type: "text_delta", contentIndex: 0, delta, partial: raw });
+		}
+		inner.push({ type: "text_end", contentIndex: 0, content: reply, partial: raw });
+		inner.push({ type: "done", reason: "stop", message: raw });
+
+		const events = await collect(stream);
+		const start = events.find(event => event.type === "text_start");
+		expect(start?.partial.content[0]).toMatchObject({ type: "text" });
+		expect(
+			deltasOf(events, "text_delta")
+				.map(event => event.delta)
+				.join(""),
+		).toBe(obfuscator.obfuscate(reply));
+	});
+
 	it("projects result-only completion and rejected transports without leaking the failure cause", async () => {
 		const completed = fixture();
 		completed.raw.content.push({ type: "text", text: LITERAL });

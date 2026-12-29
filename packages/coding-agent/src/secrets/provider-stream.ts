@@ -191,6 +191,9 @@ class StreamProjector {
 			case "text_start":
 			case "thinking_start":
 			case "toolcall_start":
+				// A start opens a new block: state still kept at its index belongs to a block the provider abandoned
+				// (a Codex retry whose end event was read after the replay refilled the index).
+				for (const map of [this.#complete, this.#pending, this.#live]) map.delete(contentIndex);
 				this.out.push({ ...event, partial: this.#partial(partial) });
 				return;
 			case "text_end": {
